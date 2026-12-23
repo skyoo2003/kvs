@@ -268,7 +268,7 @@ func (c *respConn) runScript(body string, args [][]byte, cache bool) error {
 		return buffered.Flush()
 	})
 	if err != nil {
-		return err
+		return c.writeFailure(err)
 	}
 
 	if failure != nil {

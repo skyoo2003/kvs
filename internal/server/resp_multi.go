@@ -119,7 +119,7 @@ func (c *respConn) cmdExec(_ [][]byte) error {
 		return buffered.Flush()
 	})
 	if err != nil {
-		return err
+		return c.writeFailure(err)
 	}
 
 	if conflicted {
