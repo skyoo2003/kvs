@@ -40,6 +40,11 @@ const (
 	snapshotsRetained = 2
 )
 
+// ErrOutcomeUnknown is what a write gets back when the leader stepped down after proposing it and
+// before the cluster confirmed it. The entry may still commit, so this is not a kvs.ErrNotLeader,
+// which tells a client that sending the write again is safe.
+var ErrOutcomeUnknown = errors.New("leadership lost mid-write: it may or may not have been applied")
+
 // Config is what one node needs to stand up and be found.
 type Config struct {
 	// NodeID is this node's stable identity in the cluster, and by convention the address

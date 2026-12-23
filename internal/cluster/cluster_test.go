@@ -6,6 +6,7 @@ import (
 	"net"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -164,6 +165,127 @@ func TestSingleNodeClusterTakesWrites(t *testing.T) {
 	if got, err := leader.store.Get("greeting"); err != nil || got != "hello" {
 		t.Fatalf("Get() = %v, %v, want %v, nil", got, err, "hello")
 	}
+}
+
+// Working out a write and agreeing on it are one step per leader, or two writers would both build on
+// the same value and one of the increments would vanish.
+func TestConcurrentWritesAllCount(t *testing.T) {
+	t.Parallel()
+
+	node := startCluster(t, 1)[0]
+	waitForLeader(t, []*testNode{node})
+
+	const writers, each = 8, 10
+	var wg sync.WaitGroup
+	for range writers {
+		wg.Go(func() {
+			for range each {
+				if err := node.store.Write(increment); err != nil {
+					t.Errorf("Write() error = %v", err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	if got, want := counter(t, node), writers*each; got != want {
+		t.Fatalf("counter after %d acknowledged increments = %d, want %d", want, got, want)
+	}
+}
+
+// A node leads as soon as it wins the election, which is before its store holds what the log does.
+// A write worked out in that gap must still build on everything acknowledged earlier.
+func TestFirstWriteAfterRestartKeepsEarlierWrites(t *testing.T) {
+	t.Parallel()
+
+	node := startCluster(t, 1)[0]
+	waitForLeader(t, []*testNode{node})
+
+	const before = 20
+	for range before {
+		if err := node.store.Write(increment); err != nil {
+			t.Fatalf("Write() error = %v", err)
+		}
+	}
+
+	node.stop(t)
+	node.restart(t)
+
+	// No pause between attempts: the gap closes within milliseconds of the election.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		err := node.store.Write(increment)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, kvs.ErrNotLeader) || time.Now().After(deadline) {
+			t.Fatalf("Write() after restart error = %v", err)
+		}
+	}
+
+	if got, want := counter(t, node), before+1; got != want {
+		t.Fatalf("counter after %d acknowledged increments = %d, want %d", want, got, want)
+	}
+}
+
+// A leader that loses its majority mid-write cannot say the write was refused, because it may still
+// land. Here it does: the entry is in the longest log, so its holder wins the next election.
+func TestWriteCutOffMidwayIsNotReportedAsRefused(t *testing.T) {
+	t.Parallel()
+
+	nodes := startCluster(t, 3)
+	leader := waitForLeader(t, nodes)
+	if err := leader.store.Put("before", "x"); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+
+	followers := without(nodes, leader)
+	for _, node := range followers {
+		node.mustEventuallyHold(t, "before", "x")
+		node.stop(t)
+	}
+
+	err := leader.store.Write(increment)
+	if !errors.Is(err, ErrOutcomeUnknown) || errors.Is(err, kvs.ErrNotLeader) {
+		t.Fatalf("Write() without a majority error = %v, want %v", err, ErrOutcomeUnknown)
+	}
+
+	followers[0].restart(t)
+	waitForWrite(t, []*testNode{leader, followers[0]}, "after", "x")
+	followers[0].mustEventuallyHold(t, "after", "x")
+
+	if got := counter(t, followers[0]); got != 1 {
+		t.Fatalf("counter once the majority is back = %d, want 1", got)
+	}
+}
+
+// increment is a write that depends on what is already there, which a plain Put does not.
+func increment(tx *kvs.Tx) error {
+	n := 0
+	if entry, ok := tx.Get("counter"); ok {
+		var err error
+		if n, err = strconv.Atoi(entry.Value.(string)); err != nil {
+			return err
+		}
+	}
+	tx.Set("counter", kvs.Entry{Value: strconv.Itoa(n + 1)})
+
+	return nil
+}
+
+func counter(t *testing.T, node *testNode) int {
+	t.Helper()
+
+	value, err := node.store.Get("counter")
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	n, err := strconv.Atoi(value.(string))
+	if err != nil {
+		t.Fatalf("counter = %v, want a number", value)
+	}
+
+	return n
 }
 
 // testNode is one member, kept alongside what a test needs to stop it and start it again.
