@@ -2,12 +2,13 @@
 .DS_Store
 Thumbs.db
 
-# IDE
+# Tools
 *.iml
 *.swp
 .vscode/
 .idea/
 .serena/
+.codegraph/
 
 # Go
 vendor/

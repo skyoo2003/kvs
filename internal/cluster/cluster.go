@@ -7,6 +7,7 @@
 package cluster
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +40,15 @@ const (
 	// turns out to be unreadable.
 	snapshotsRetained = 2
 )
+
+// ErrOutcomeUnknown is what a write gets back when the leader stepped down after proposing it and
+// before the cluster confirmed it. The entry may still commit, so this is not a kvs.ErrNotLeader,
+// which tells a client that sending the write again is safe.
+var ErrOutcomeUnknown = errors.New("leadership lost mid-write: it may or may not have been applied")
+
+// errStaleTerm is what applying an entry gives when it was worked out in an earlier term than the one
+// it was logged in. Every node skips it, so nothing changed anywhere.
+var errStaleTerm = errors.New("write was worked out in an earlier term")
 
 // Config is what one node needs to stand up and be found.
 type Config struct {
@@ -84,6 +94,10 @@ type Node struct {
 	// consensus round. Batching several transactions into one round is the upgrade path; the
 	// milestone here is that writes come back at all, not that they come back fast.
 	applyMu sync.Mutex
+	// caughtUpTerm is the last term this node led with its store known to hold every earlier entry.
+	// Only one node leads a term, so nothing can get ahead of the store again until the term
+	// changes. Guarded by applyMu.
+	caughtUpTerm uint64
 }
 
 // Start brings this node up and, if asked, starts a new cluster around it.
@@ -198,6 +212,10 @@ func (n *Node) Write(fn func(tx *kvs.Tx) error) (int64, error) {
 		return 0, &kvs.NotLeaderError{Leader: n.LeaderID()}
 	}
 
+	if err := n.catchUp(); err != nil {
+		return 0, err
+	}
+
 	lines, err := n.store.Speculate(fn)
 	if err != nil {
 		return 0, err
@@ -212,10 +230,18 @@ func (n *Node) Write(fn func(tx *kvs.Tx) error) (int64, error) {
 		return 0, fmt.Errorf("encode frame: %w", err)
 	}
 
-	future := n.raft.Apply(payload, applyTimeout)
+	// The leadership may have left and come back since catchUp, with another leader's writes in
+	// between, so the entry says which term it was worked out in and fsm.Apply checks.
+	future := n.raft.ApplyLog(raft.Log{
+		Data:       payload,
+		Extensions: binary.BigEndian.AppendUint64(nil, n.caughtUpTerm),
+	}, applyTimeout)
 	if err := future.Error(); err != nil {
-		if errors.Is(err, raft.ErrLeadershipLost) || errors.Is(err, raft.ErrNotLeader) {
+		if errors.Is(err, raft.ErrNotLeader) {
 			return 0, &kvs.NotLeaderError{Leader: n.LeaderID()}
+		}
+		if errors.Is(err, raft.ErrLeadershipLost) {
+			return 0, ErrOutcomeUnknown
 		}
 
 		return 0, fmt.Errorf("replicate write: %w", err)
@@ -225,12 +251,39 @@ func (n *Node) Write(fn func(tx *kvs.Tx) error) (int64, error) {
 	// stopped it, which is where a decode failure surfaces.
 	switch result := future.Response().(type) {
 	case error:
+		if errors.Is(result, errStaleTerm) {
+			return 0, &kvs.NotLeaderError{Leader: n.LeaderID()}
+		}
+
 		return 0, result
 	case int64:
 		return result, nil
 	default:
 		return 0, fmt.Errorf("replicate write: unexpected FSM response %T", result)
 	}
+}
+
+// catchUp waits, once per term, until the store holds everything agreed before this node won its
+// election. raft.State says Leader before that is true, and a write worked out in between would
+// overwrite acknowledged ones with values computed from old data.
+func (n *Node) catchUp() error {
+	term := n.raft.CurrentTerm()
+	if term == n.caughtUpTerm {
+		return nil
+	}
+
+	if err := n.raft.Barrier(applyTimeout).Error(); err != nil {
+		// Nothing has been proposed yet, so losing the leadership here really is a refusal.
+		if errors.Is(err, raft.ErrLeadershipLost) || errors.Is(err, raft.ErrNotLeader) {
+			return &kvs.NotLeaderError{Leader: n.LeaderID()}
+		}
+
+		return fmt.Errorf("catch up with the cluster: %w", err)
+	}
+
+	n.caughtUpTerm = term
+
+	return nil
 }
 
 // Join adds another node as a voting member. Only the leader can, so a node that is asked and is
@@ -307,6 +360,11 @@ type fsm struct {
 }
 
 func (f *fsm) Apply(entry *raft.Log) interface{} {
+	// Entries written before kvs recorded the term carry none and are applied as they always were.
+	if len(entry.Extensions) == 8 && binary.BigEndian.Uint64(entry.Extensions) != entry.Term {
+		return errStaleTerm
+	}
+
 	var lines [][]byte
 	if err := json.Unmarshal(entry.Data, &lines); err != nil {
 		return fmt.Errorf("decode frame: %w", err)
