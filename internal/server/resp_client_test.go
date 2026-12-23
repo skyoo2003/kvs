@@ -234,7 +234,7 @@ func TestGoRedisScanIterator(t *testing.T) {
 	// The iterator has to terminate on the cursor kvs reports, which is always zero.
 	seen := 0
 	iter := client.Scan(ctx, 0, "user:*", 10).Iterator()
-	for iter.Next(ctx) {
+	for range iter.Vals(ctx) {
 		seen++
 	}
 	if err := iter.Err(); err != nil {
@@ -371,7 +371,7 @@ func TestGoRedisCollectionScanIterators(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			seen := 0
 			iter := tt.iterator()
-			for iter.Next(ctx) {
+			for range iter.Vals(ctx) {
 				seen++
 			}
 			if err := iter.Err(); err != nil {
