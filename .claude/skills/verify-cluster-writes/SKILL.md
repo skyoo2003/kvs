@@ -37,22 +37,21 @@ run downloads TLC 1.7.4 and checks its checksum. Everything it writes is in
 `/statechart` skill, whether the run passed or failed: it gives each violation as its shortest path
 in plain words, and draws a chart when the check passes and the model is small enough.
 
-## Known gap
+## What stops a stale write
 
-`Node.catchUp` waits for `raft.Barrier` once per term, so a new leader's store holds every earlier
-entry before `Speculate` reads it. One order still breaks `AckedWriteKept`, and it needs three
-elections, which is outside the bounds of the normal run:
+Two guards, and each needs the other:
 
-1. Node A catches up and `Speculate` returns, then the write stalls before `raft.Apply`.
-2. Another node wins an election and acknowledges a write.
-3. A wins the leadership back, and only then does the stalled write reach `raft.Apply`.
+- `Node.catchUp` waits for `raft.Barrier` once per term, so a new leader's store holds every earlier
+  entry before `Speculate` reads it.
+- The entry carries that term in `Extensions`, and `fsm.Apply` skips it on every node
+  (`errStaleTerm`) if it was logged in another term. This covers a write that stalls after
+  `Speculate` while the leadership leaves and comes back.
 
-The write has to stall for two elections, so the code accepts this with a `shortcut:` comment on
-`catchUp`. See "Changing the guard" for the design that closes it.
+Within one term, `applyMu` keeps two writes from building on the same state.
 
 ## What is covered
 
-Sync commit: `1753d3d08a1b723c11f9b0bffd09015db4821c64`
+Sync commit: `118a9df4505d4bb125b9742960092a74d93bf349`
 
 `check.sh` reads that line and this table, and compares each declaration with the working tree.
 Keep their format.
@@ -61,7 +60,7 @@ Keep their format.
 |---|---|---|
 | `internal/cluster/cluster.go` | `Write` | `CheckLeader`, `RaftApply`; `applyMu` is `ApplyMu`; `ErrLeadershipLost` becoming `ErrOutcomeUnknown` is `LostIsRefused=FALSE` |
 | `internal/cluster/cluster.go` | `catchUp` | `CatchUp`, `CatchUpFails`; `caughtUpTerm` has the same name |
-| `internal/cluster/cluster.go` | `Apply` | `FSMApply` |
+| `internal/cluster/cluster.go` | `Apply` | `FSMApply`; the term check is in `Store` |
 | `internal/cluster/cluster.go` | `Start` | `Restart`: an empty store, rebuilt from the log |
 | `pkg/kvs/kvs.go` | `WriteRevision` | every clustered write goes through `Node.Write` |
 | `pkg/kvs/kvs.go` | `Speculate` | `Speculate`: one step, as it holds the store lock throughout |
@@ -76,7 +75,7 @@ even though no declaration above changed. Search for `raft.Apply`, `Speculate(` 
 `SetReplicator(`.
 
 **Bounds.** Three nodes, two writes to one key, two elections and one restart (`no-applyMu`: one
-election, no restart). `as-written` checks every order within them. A mutant run stops at its first
+election, no restart; `no-term-check`: three elections, no restart). `as-written` checks every order within them. A mutant run stops at its first
 violation.
 
 **Assumed, not checked.** Raft itself is correct (`LogsAgree` only checks the model's version of
@@ -113,15 +112,16 @@ A pass says nothing about these.
 Try a design in the model before writing it. `try` checks both properties over the full bounds:
 
 ```sh
-.claude/skills/verify-cluster-writes/check.sh try 'Guard="fence"'
+.claude/skills/verify-cluster-writes/check.sh try 'Guard="barrier"' MaxTerm=3 MaxRestarts=0
 ```
 
-- `Guard="barrier"` is the code as it is. With `MaxTerm=3 MaxRestarts=0` it shows the known gap.
-- `Guard="fence"`: the entry carries the revision `Speculate` read, and `fsm.Apply` skips it on
-  every node if the store has moved on. It holds with three elections too, a run of several minutes.
-  It changes the Raft entry format, so a mixed-version cluster needs a plan. With a fence, removing
-  `applyMu` no longer breaks `AckedWriteKept`, so that mutant has to be replaced.
+- `Guard="term"` is the code as it is. After changing it, also run `try MaxTerm=3 MaxRestarts=0`,
+  which takes about a minute: the term check only matters from three elections on.
+- `Guard="barrier"` is the code without the term check, kept as the `no-term-check` mutant.
 - `Guard="none"` is the code before `catchUp` existed, kept as the `no-barrier` mutant.
+
+Entries without `Extensions`, from before the term check, are applied unconditionally. Keep that:
+old logs hold them, and `TestEntryWithoutATermIsApplied` guards it.
 
 After changing the code, update `ClusterWrite.cfg` and the expected outcomes in `check.sh`, and keep
 the old setting as a `MUTANT` that must stay `broken`.
