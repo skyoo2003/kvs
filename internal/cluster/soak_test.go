@@ -152,6 +152,10 @@ func (r *soakRun) put(t *testing.T, key, value string) {
 
 				continue
 			}
+			// Writing the same value again is safe whether or not the first attempt landed.
+			if errors.Is(err, ErrOutcomeUnknown) {
+				continue
+			}
 
 			if err != nil {
 				t.Fatalf("%s Put(%q) = %v, want nil or %v", node.id, key, err, kvs.ErrNotLeader)

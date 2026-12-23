@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A clustered write that stalls while the leadership moves to another node and back no longer overwrites writes acknowledged in between; it is refused and safe to send again.'
+time: 2026-12-24T07:46:32.000000+09:00
+custom:
+    Issue: "287"
