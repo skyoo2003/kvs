@@ -117,6 +117,12 @@ a value the leader has already replaced. If you need the current value, read fro
 The address a client is sent to is the node's `--node-id`, which defaults to its `--resp-addr`.
 Set it explicitly if clients reach the node by some other name.
 
+**A write cut off midway has no known outcome.** A leader that loses the majority after proposing a
+write cannot tell whether it will land. It does not send the client elsewhere, because a client
+that follows `MOVED` would send the write again and an `INCR` could count twice. RESP answers
+`leadership lost mid-write: it may or may not have been applied`, HTTP answers `500`, and gRPC
+answers `INTERNAL`. Read the key back before retrying anything that is not safe to repeat.
+
 **Publish/subscribe does not cross nodes.** `PUBLISH` reaches the subscribers connected to that
 one node. Channels are not keyspace, so they are not replicated, and a `PUBLISH` on the leader
 returns `0` while a subscriber sits on a follower. Point publishers and subscribers at the same

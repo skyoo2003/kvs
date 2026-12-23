@@ -76,7 +76,7 @@ All errors return a JSON body:
 | `404` | Key not found |
 | `405` | Method not allowed |
 | `409` | This node is in a cluster and is not the leader, so it cannot take the write |
-| `500` | Internal server error |
+| `500` | Internal server error. In a cluster, a write may still have been applied |
 
 A `409` names the leader in its message, so a client can be pointed at the node that will take
 the write:
