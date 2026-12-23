@@ -40,6 +40,11 @@ const (
 	snapshotsRetained = 2
 )
 
+// ErrOutcomeUnknown is what a write gets back when the leader stepped down after proposing it and
+// before the cluster confirmed it. The entry may still commit, so this is not a kvs.ErrNotLeader,
+// which tells a client that sending the write again is safe.
+var ErrOutcomeUnknown = errors.New("leadership lost mid-write: it may or may not have been applied")
+
 // Config is what one node needs to stand up and be found.
 type Config struct {
 	// NodeID is this node's stable identity in the cluster, and by convention the address
@@ -84,6 +89,10 @@ type Node struct {
 	// consensus round. Batching several transactions into one round is the upgrade path; the
 	// milestone here is that writes come back at all, not that they come back fast.
 	applyMu sync.Mutex
+	// caughtUpTerm is the last term this node led with its store known to hold every earlier entry.
+	// Only one node leads a term, so nothing can get ahead of the store again until the term
+	// changes. Guarded by applyMu.
+	caughtUpTerm uint64
 }
 
 // Start brings this node up and, if asked, starts a new cluster around it.
@@ -198,6 +207,10 @@ func (n *Node) Write(fn func(tx *kvs.Tx) error) (int64, error) {
 		return 0, &kvs.NotLeaderError{Leader: n.LeaderID()}
 	}
 
+	if err := n.catchUp(); err != nil {
+		return 0, err
+	}
+
 	lines, err := n.store.Speculate(fn)
 	if err != nil {
 		return 0, err
@@ -214,8 +227,11 @@ func (n *Node) Write(fn func(tx *kvs.Tx) error) (int64, error) {
 
 	future := n.raft.Apply(payload, applyTimeout)
 	if err := future.Error(); err != nil {
-		if errors.Is(err, raft.ErrLeadershipLost) || errors.Is(err, raft.ErrNotLeader) {
+		if errors.Is(err, raft.ErrNotLeader) {
 			return 0, &kvs.NotLeaderError{Leader: n.LeaderID()}
+		}
+		if errors.Is(err, raft.ErrLeadershipLost) {
+			return 0, ErrOutcomeUnknown
 		}
 
 		return 0, fmt.Errorf("replicate write: %w", err)
@@ -231,6 +247,32 @@ func (n *Node) Write(fn func(tx *kvs.Tx) error) (int64, error) {
 	default:
 		return 0, fmt.Errorf("replicate write: unexpected FSM response %T", result)
 	}
+}
+
+// catchUp waits, once per term, until the store holds everything agreed before this node won its
+// election. raft.State says Leader before that is true, and a write worked out in between would
+// overwrite acknowledged ones with values computed from old data.
+//
+// shortcut: a write stalled between here and raft.Apply while leadership leaves and comes back is
+// still stale; carry the revision it was computed from in the entry if that ever matters.
+func (n *Node) catchUp() error {
+	term := n.raft.CurrentTerm()
+	if term == n.caughtUpTerm {
+		return nil
+	}
+
+	if err := n.raft.Barrier(applyTimeout).Error(); err != nil {
+		// Nothing has been proposed yet, so losing the leadership here really is a refusal.
+		if errors.Is(err, raft.ErrLeadershipLost) || errors.Is(err, raft.ErrNotLeader) {
+			return &kvs.NotLeaderError{Leader: n.LeaderID()}
+		}
+
+		return fmt.Errorf("catch up with the cluster: %w", err)
+	}
+
+	n.caughtUpTerm = term
+
+	return nil
 }
 
 // Join adds another node as a voting member. Only the leader can, so a node that is asked and is
