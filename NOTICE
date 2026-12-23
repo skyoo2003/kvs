@@ -35,9 +35,9 @@ Third-party components
 - github.com/subosito/gotenv@v1.6.0 — MIT
 - github.com/yuin/gopher-lua@v1.1.2 — MIT
 - go.etcd.io/bbolt@v1.4.1 — MIT
-- go.yaml.in/yaml/v3@v3.0.4 — MIT AND Apache-2.0
+- go.yaml.in/yaml/v3@v3.0.5 — MIT AND Apache-2.0
 - golang.org/x/net@v0.60.0 — BSD-3-Clause
-- golang.org/x/sys@v0.48.0 — BSD-3-Clause
+- golang.org/x/sys@v0.50.0 — BSD-3-Clause
 - golang.org/x/text@v0.42.0 — BSD-3-Clause
 - google.golang.org/genproto/googleapis/rpc@v0.0.0-20260921155816-b14227669459 — Apache-2.0
 - google.golang.org/grpc@v1.86.0 — Apache-2.0
