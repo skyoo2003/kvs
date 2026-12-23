@@ -60,17 +60,37 @@ func newRESPClientWithPassword(t *testing.T, store *kvs.Store, password string) 
 		}
 	})
 
-	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatalf("SetDeadline() error = %v", err)
-	}
-
 	return newRESPClientOn(t, conn)
 }
 
 func newRESPClientOn(t *testing.T, conn net.Conn) *respClient {
 	t.Helper()
 
+	conn = hangGuard{conn}
+
 	return &respClient{t: t, conn: conn, br: bufio.NewReader(conn)}
+}
+
+// hangTimeout is how long a test waits on a silent server. It applies to each read and write rather
+// than to the whole conversation, so a long test on a busy machine is not mistaken for a hang.
+const hangTimeout = 30 * time.Second
+
+type hangGuard struct{ net.Conn }
+
+func (g hangGuard) Read(p []byte) (int, error) {
+	if err := g.SetReadDeadline(time.Now().Add(hangTimeout)); err != nil {
+		return 0, err
+	}
+
+	return g.Conn.Read(p)
+}
+
+func (g hangGuard) Write(p []byte) (int, error) {
+	if err := g.SetWriteDeadline(time.Now().Add(hangTimeout)); err != nil {
+		return 0, err
+	}
+
+	return g.Conn.Write(p)
 }
 
 // itoa keeps the wire-format helpers in the tests readable.
