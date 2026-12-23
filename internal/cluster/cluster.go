@@ -7,6 +7,7 @@
 package cluster
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,6 +45,10 @@ const (
 // before the cluster confirmed it. The entry may still commit, so this is not a kvs.ErrNotLeader,
 // which tells a client that sending the write again is safe.
 var ErrOutcomeUnknown = errors.New("leadership lost mid-write: it may or may not have been applied")
+
+// errStaleTerm is what applying an entry gives when it was worked out in an earlier term than the one
+// it was logged in. Every node skips it, so nothing changed anywhere.
+var errStaleTerm = errors.New("write was worked out in an earlier term")
 
 // Config is what one node needs to stand up and be found.
 type Config struct {
@@ -225,7 +230,12 @@ func (n *Node) Write(fn func(tx *kvs.Tx) error) (int64, error) {
 		return 0, fmt.Errorf("encode frame: %w", err)
 	}
 
-	future := n.raft.Apply(payload, applyTimeout)
+	// The leadership may have left and come back since catchUp, with another leader's writes in
+	// between, so the entry says which term it was worked out in and fsm.Apply checks.
+	future := n.raft.ApplyLog(raft.Log{
+		Data:       payload,
+		Extensions: binary.BigEndian.AppendUint64(nil, n.caughtUpTerm),
+	}, applyTimeout)
 	if err := future.Error(); err != nil {
 		if errors.Is(err, raft.ErrNotLeader) {
 			return 0, &kvs.NotLeaderError{Leader: n.LeaderID()}
@@ -241,6 +251,10 @@ func (n *Node) Write(fn func(tx *kvs.Tx) error) (int64, error) {
 	// stopped it, which is where a decode failure surfaces.
 	switch result := future.Response().(type) {
 	case error:
+		if errors.Is(result, errStaleTerm) {
+			return 0, &kvs.NotLeaderError{Leader: n.LeaderID()}
+		}
+
 		return 0, result
 	case int64:
 		return result, nil
@@ -252,9 +266,6 @@ func (n *Node) Write(fn func(tx *kvs.Tx) error) (int64, error) {
 // catchUp waits, once per term, until the store holds everything agreed before this node won its
 // election. raft.State says Leader before that is true, and a write worked out in between would
 // overwrite acknowledged ones with values computed from old data.
-//
-// shortcut: a write stalled between here and raft.Apply while leadership leaves and comes back is
-// still stale; carry the revision it was computed from in the entry if that ever matters.
 func (n *Node) catchUp() error {
 	term := n.raft.CurrentTerm()
 	if term == n.caughtUpTerm {
@@ -349,6 +360,11 @@ type fsm struct {
 }
 
 func (f *fsm) Apply(entry *raft.Log) interface{} {
+	// Entries written before kvs recorded the term carry none and are applied as they always were.
+	if len(entry.Extensions) == 8 && binary.BigEndian.Uint64(entry.Extensions) != entry.Term {
+		return errStaleTerm
+	}
+
 	var lines [][]byte
 	if err := json.Unmarshal(entry.Data, &lines); err != nil {
 		return fmt.Errorf("decode frame: %w", err)

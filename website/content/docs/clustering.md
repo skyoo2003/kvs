@@ -123,6 +123,11 @@ that follows `MOVED` would send the write again and an `INCR` could count twice.
 `leadership lost mid-write: it may or may not have been applied`, HTTP answers `500`, and gRPC
 answers `INTERNAL`. Read the key back before retrying anything that is not safe to repeat.
 
+**Do not leave a cluster on mixed versions.** Each write now records the term its leader worked
+it out in, and a node skips one that was logged in a later term, because another leader may have
+taken writes in between. A node from before this change ignores that record and applies the write, so
+in a cluster left mixed the nodes could disagree about such a write.
+
 **Publish/subscribe does not cross nodes.** `PUBLISH` reaches the subscribers connected to that
 one node. Channels are not keyspace, so they are not replicated, and a `PUBLISH` on the leader
 returns `0` while a subscriber sits on a follower. Point publishers and subscribers at the same
