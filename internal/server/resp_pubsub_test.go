@@ -42,9 +42,6 @@ func newRESPClients(t *testing.T, count int) []*respClient {
 		if dialErr != nil {
 			t.Fatalf("Dial() error = %v", dialErr)
 		}
-		if deadlineErr := conn.SetDeadline(time.Now().Add(20 * time.Second)); deadlineErr != nil {
-			t.Fatalf("SetDeadline() error = %v", deadlineErr)
-		}
 		t.Cleanup(func() { _ = conn.Close() })
 
 		clients = append(clients, newRESPClientOn(t, conn))

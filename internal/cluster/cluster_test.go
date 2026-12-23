@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/hashicorp/raft"
 
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
@@ -256,6 +259,95 @@ func TestWriteCutOffMidwayIsNotReportedAsRefused(t *testing.T) {
 
 	if got := counter(t, followers[0]); got != 1 {
 		t.Fatalf("counter once the majority is back = %d, want 1", got)
+	}
+}
+
+// A write worked out in one term must not land in a later one, because another leader may have
+// taken writes in between. Here the leadership leaves and comes back while the write is being worked
+// out, so the node is the leader again by the time it proposes the result.
+func TestWriteStalledAcrossTwoElectionsUndoesNothing(t *testing.T) {
+	t.Parallel()
+
+	nodes := startCluster(t, 3)
+	first := waitForLeader(t, nodes)
+	second := without(nodes, first)[0]
+	if err := first.store.Write(increment); err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	second.mustEventuallyHold(t, "counter", "1")
+
+	err := first.store.Write(func(tx *kvs.Tx) error {
+		if err := increment(tx); err != nil {
+			return err
+		}
+
+		handOver(t, first, second)
+		if err := second.store.Write(increment); err != nil {
+			t.Errorf("Write() on the second leader error = %v", err)
+		}
+		handOver(t, second, first)
+
+		return nil
+	})
+
+	acknowledged := 2
+	switch {
+	case err == nil:
+		acknowledged++
+	case !errors.Is(err, kvs.ErrNotLeader):
+		t.Fatalf("stalled Write() error = %v, want nil or %v", err, kvs.ErrNotLeader)
+	}
+
+	// Every node has to agree, so each one is asked once it holds a later write.
+	if err := first.store.Put("after", "x"); err != nil {
+		t.Fatalf("Put() after the stalled write error = %v", err)
+	}
+	for _, node := range nodes {
+		node.mustEventuallyHold(t, "after", "x")
+		if got := counter(t, node); got != acknowledged {
+			t.Errorf("counter on %s after %d acknowledged increments = %d", node.id, acknowledged, got)
+		}
+	}
+}
+
+// A log written before entries carried a term has to replay in full after an upgrade.
+func TestEntryWithoutATermIsApplied(t *testing.T) {
+	source, target := newStore(), newStore()
+	lines, err := source.Speculate(func(tx *kvs.Tx) error {
+		tx.Set("greeting", kvs.Entry{Value: "hello"})
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Speculate() error = %v", err)
+	}
+	payload, err := json.Marshal(lines)
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+
+	if got := (&fsm{store: target}).Apply(&raft.Log{Index: 7, Term: 3, Data: payload}); got != int64(7) {
+		t.Fatalf("Apply() = %v, want revision 7", got)
+	}
+	if got, err := target.Get("greeting"); err != nil || got != "hello" {
+		t.Fatalf("Get() = %v, %v, want hello, nil", got, err)
+	}
+}
+
+// handOver moves the leadership from one node to another and waits until it has arrived.
+func handOver(t *testing.T, from, to *testNode) {
+	t.Helper()
+
+	err := from.node.raft.LeadershipTransferToServer(raft.ServerID(to.id), raft.ServerAddress(to.raftAddr)).Error()
+	if err != nil {
+		t.Errorf("LeadershipTransferToServer(%s) error = %v", to.id, err)
+	}
+	for deadline := time.Now().Add(30 * time.Second); !to.node.IsLeader(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Errorf("%s never became the leader", to.id)
+
+			return
+		}
 	}
 }
 

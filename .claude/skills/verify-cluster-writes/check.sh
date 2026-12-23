@@ -3,7 +3,7 @@
 # recorded, and does the real code behave as recorded. SKILL.md says how to read the output.
 #
 #   check.sh                                    everything
-#   check.sh try Guard='"fence"' MaxTerm=3 ...  the model alone, with settings changed
+#   check.sh try Guard='"barrier"' MaxTerm=3 ...  the model alone, with settings changed
 #
 # Exit: 0 all as recorded (mutants broken), 1 something differs, 2 could not run.
 set -uo pipefail
@@ -39,10 +39,12 @@ model() {
   done
   for inv in $invariants LogsAgree; do echo "INVARIANT $inv" >>"$dir/run.cfg"; done
 
-  (cd "$dir" && java -Xmx2g -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers "${workers:-2}" \
+  # TLC unpacks its standard modules into the temp directory, so runs side by side need their own.
+  mkdir "$dir/tmp"
+  (cd "$dir" && java -Djava.io.tmpdir="$dir/tmp" -Xmx2g -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers "${workers:-2}" \
     -metadir "$dir/states" -config run.cfg ClusterWrite.tla >"$dir/tlc.out" 2>&1)
   code=$?
-  rm -rf "$dir/states"
+  rm -rf "$dir/states" "$dir/tmp"
   case $code in
     0) echo holds ;;
     12) echo "broken:$(sed -n 's/^Error: Invariant \(.*\) is violated.*/\1/p' "$dir/tlc.out" | head -1)" ;;
@@ -101,9 +103,10 @@ both="AckedWriteKept RefusedWriteHasNoEffect"
 workers=4 model as-written "$both" >"$work/as-written.got" &
 model no-applyMu AckedWriteKept MaxTerm=1 MaxRestarts=0 ApplyMu=FALSE >"$work/no-applyMu.got" &
 model no-barrier AckedWriteKept 'Guard="none"' >"$work/no-barrier.got" &
+model no-term-check AckedWriteKept 'Guard="barrier"' MaxTerm=3 MaxRestarts=0 >"$work/no-term-check.got" &
 model lost-is-refused RefusedWriteHasNoEffect LostIsRefused=TRUE >"$work/lost-is-refused.got" &
 
-tests="TestConcurrentWritesAllCount TestFirstWriteAfterRestartKeepsEarlierWrites TestWriteCutOffMidwayIsNotReportedAsRefused"
+tests="TestConcurrentWritesAllCount TestFirstWriteAfterRestartKeepsEarlierWrites TestWriteCutOffMidwayIsNotReportedAsRefused TestWriteStalledAcrossTwoElectionsUndoesNothing"
 (cd "$root" && go test ./internal/cluster -run "^(${tests// /|})\$" -count=1 -v -timeout 120s) >"$work/tests.out" 2>&1 &
 wait
 
@@ -124,6 +127,7 @@ echo "== Model (ClusterWrite.tla)"
 check_model as-written holds ""
 check_model no-applyMu broken:AckedWriteKept MUTANT
 check_model no-barrier broken:AckedWriteKept MUTANT
+check_model no-term-check broken:AckedWriteKept MUTANT
 check_model lost-is-refused broken:RefusedWriteHasNoEffect MUTANT
 
 echo "== Real code (internal/cluster/cluster_test.go)"

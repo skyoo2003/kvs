@@ -13,10 +13,10 @@ CONSTANTS
   MaxTerm,       \* elections stop at this term
   MaxRestarts,   \* process restarts, over all nodes
   ApplyMu,       \* TRUE: Write holds n.applyMu from the leader check to its return
-  Guard,         \* what stops a stale speculation: "none", "barrier" or "fence"
+  Guard,         \* what stops a stale speculation: "none", "barrier" or "term" (barrier and term check)
   LostIsRefused  \* TRUE: ErrLeadershipLost reaches the client as NotLeaderError
 
-ASSUME Guard \in {"none", "barrier", "fence"}
+ASSUME Guard \in {"none", "barrier", "term"}
 
 VARIABLES
   \* Raft, per node
@@ -36,21 +36,21 @@ writeVars == <<pc, at, frame, result>>
 nodeVars  == <<restarts, caughtUpTerm>>
 vars == <<raftVars, applied, nodeVars, writeVars>>
 
-NoFrame  == [val |-> {}, base |-> 0]
-Noop(t)  == [term |-> t, write |-> "noop", val |-> {}, base |-> 0]
+NoFrame  == [val |-> {}, in |-> 0]
+Noop(t)  == [term |-> t, write |-> "noop", val |-> {}, in |-> 0]
 Quorum   == {Q \in SUBSET Nodes : 2 * Cardinality(Q) > Cardinality(Nodes)}
 Max(S)   == CHOOSE x \in S : \A y \in S : y <= x
 Min(a,b) == IF a < b THEN a ELSE b
 
 (* The store after applying the first k entries: ApplyReplicated overwrites    *)
 (* the key with the frame's value and takes the entry's index as its revision. *)
-(* With the fence, a frame speculated against another revision is skipped.     *)
+(* An entry worked out in another term than its own is skipped (errStaleTerm).  *)
 RECURSIVE Store(_, _)
 Store(l, k) ==
   IF k = 0 THEN [val |-> {}, rev |-> 0]
   ELSE LET before == Store(l, k - 1) IN
        IF \/ l[k].write = "noop"
-          \/ Guard = "fence" /\ l[k].base # before.rev
+          \/ Guard = "term" /\ l[k].in # l[k].term
        THEN before
        ELSE [val |-> l[k].val, rev |-> k]
 
@@ -93,7 +93,7 @@ CheckLeader(w, n) ==
 \* waits for n.raft.Barrier, which is answered once everything before it is applied.
 CatchUp(w) ==
   LET n == at[w] IN
-  /\ Guard = "barrier" /\ pc[w] = "checked"
+  /\ Guard # "none" /\ pc[w] = "checked"
   /\ \/ caughtUpTerm[n] = term[n]
      \/ role[n] = "leader" /\ applied[n] = Len(log[n])
   /\ pc' = [pc EXCEPT ![w] = "caughtUp"]
@@ -102,7 +102,7 @@ CatchUp(w) ==
 
 \* The Barrier fails on a node that stopped leading, and nothing was proposed.
 CatchUpFails(w) ==
-  /\ Guard = "barrier" /\ pc[w] = "checked"
+  /\ Guard # "none" /\ pc[w] = "checked"
   /\ role[at[w]] # "leader" /\ caughtUpTerm[at[w]] # term[at[w]]
   /\ Finish(w, "refused")
   /\ UNCHANGED <<raftVars, applied, nodeVars, at>>
@@ -112,19 +112,20 @@ CatchUpFails(w) ==
 Speculate(w) ==
   LET n == at[w]
       store == Store(log[n], applied[n]) IN
-  /\ pc[w] = IF Guard = "barrier" THEN "caughtUp" ELSE "checked"
+  /\ pc[w] = IF Guard = "none" THEN "checked" ELSE "caughtUp"
   /\ pc' = [pc EXCEPT ![w] = "speculated"]
-  /\ frame' = [frame EXCEPT ![w] = [val |-> store.val \cup {w}, base |-> store.rev]]
+  /\ frame' = [frame EXCEPT ![w] = [val |-> store.val \cup {w}, in |-> IF Guard = "term" THEN caughtUpTerm[n] ELSE 0]]
   /\ UNCHANGED <<raftVars, applied, nodeVars, at, result>>
 
-\* n.raft.Apply(payload): the leader appends the entry, a non-leader answers ErrNotLeader.
+\* n.raft.ApplyLog, with caughtUpTerm in Extensions: the leader appends the
+\* entry, a non-leader answers ErrNotLeader.
 RaftApply(w) ==
   LET n == at[w] IN
   /\ pc[w] = "speculated"
   /\ IF role[n] = "leader"
      THEN /\ log' = [log EXCEPT ![n] = Append(@,
                [term |-> term[n], write |-> w, val |-> frame[w].val,
-                base |-> IF Guard = "fence" THEN frame[w].base ELSE 0])]
+                in |-> frame[w].in])]
           /\ match' = [match EXCEPT ![n][n] = Len(log[n]) + 1]
           /\ pc' = [pc EXCEPT ![w] = "applying"]
           /\ frame' = [frame EXCEPT ![w] = NoFrame]
