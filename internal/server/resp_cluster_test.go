@@ -155,6 +155,28 @@ func TestWriteFailureRedirectsRatherThanBlamingTheClient(t *testing.T) {
 	client.do("$-1"+respCRLF, "GET", "greeting")
 }
 
+// EXEC and EVAL run their own write transaction. A refusal there has to be answered like any other
+// command's, on a connection that stays usable, or the client never learns where the leader is.
+func TestTransactionsAndScriptsReportARefusedWrite(t *testing.T) {
+	const moved = "-MOVED 0 127.0.0.1:6381" + respCRLF
+
+	store := kvs.NewStore()
+	store.SetCodec(kvs.StringCodec{})
+	store.SetReplicator(func(func(*kvs.Tx) error) (int64, error) {
+		return 0, &kvs.NotLeaderError{Leader: "127.0.0.1:6381"}
+	})
+
+	client := newRESPClient(t, store)
+
+	client.do("+OK"+respCRLF, "MULTI")
+	client.do("+QUEUED"+respCRLF, "SET", "greeting", "hello")
+	client.do(moved, "EXEC")
+	client.do(moved, "EVAL", "return redis.call('SET', KEYS[1], 'hello')", "1", "greeting")
+
+	// The refused transaction is over, so the next command runs instead of being queued.
+	client.do("$-1"+respCRLF, "GET", "greeting")
+}
+
 // HELLO carries the same role, and a client reading one and not the other would get two answers
 // to the same question.
 func TestHelloRoleMatchesInfo(t *testing.T) {
