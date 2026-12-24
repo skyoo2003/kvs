@@ -70,6 +70,9 @@ type Store struct {
 	// rev is the revision of the last write that changed anything. Like the keyspace, it only
 	// changes under mu held for writing.
 	rev int64
+	// removed is the newest revision that took a key away. A read that finds nothing cannot tell which
+	// write it has to thank for that, so it answers for this one.
+	removed int64
 	// lg is the append log the keyspace survives a restart through. A Store from NewStore
 	// has none and keeps everything in memory, which is what a caller who only wants a cache
 	// gets by default.
@@ -117,6 +120,9 @@ func Open(dir string, codec Codec) (*Store, error) {
 		return nil, err
 	}
 
+	// The rewrite has just flushed everything the store came back with.
+	lg.queued = store.rev
+	lg.synced.Store(store.rev)
 	store.lg = lg
 
 	return store, nil
@@ -164,7 +170,9 @@ func (s *Store) Close() error {
 func (s *Store) snapshot() (frame, error) {
 	var lines frame
 
-	err := s.Read(func(_ *ReadTx) error {
+	err := s.Read(func(tx *ReadTx) error {
+		tx.seeAll()
+
 		var snapErr error
 		lines, snapErr = s.snapshotLocked()
 
@@ -238,30 +246,24 @@ func (s *Store) recording() bool {
 	return s.lg != nil
 }
 
-// commit hands what the transaction changed to the log, which is the promise a returning write
-// makes. In a cluster the log is off and consensus has already agreed on the frame before this
-// runs.
+// commit hands what the transaction changed to the log. The records are only queued here, under the
+// store's lock; WriteRevision waits for the disk once it has let go of that lock. In a cluster the log
+// is off and consensus has already agreed on the frame before this runs.
 //
 // It runs even when the transaction's function failed, because a change made before that
 // failure is already in memory and the log has to say the same thing memory does.
-//
-// ponytail: a failed append leaves memory ahead of the log rather than rolling back. The error
-// does reach the caller, so the divergence is loud rather than silent; refusing further writes
-// until the log recovers, the way Redis does, is the upgrade path.
-func (s *Store) commit(pending []record) error {
-	if len(pending) == 0 {
+func (s *Store) commit(tx *Tx) error {
+	if len(tx.pending) == 0 {
 		return nil
 	}
 
-	lines, err := s.encodeFrame(pending)
+	lines, err := s.encodeFrame(tx.pending)
 	if err != nil {
 		return err
 	}
 
 	if s.lg != nil {
-		if err := s.lg.append(lines); err != nil {
-			return err
-		}
+		s.lg.enqueue(tx.rev, lines)
 	}
 
 	return nil
@@ -269,11 +271,28 @@ func (s *Store) commit(pending []record) error {
 
 // Read runs fn while the store is locked for reading. Several readers run at once, so fn
 // must not mutate anything it reaches through tx.
+//
+// On a store with a log, Read returns once everything fn saw is on disk, so that a caller never acts
+// on a value a crash could still take back. Data that has settled costs no wait.
 func (s *Store) Read(fn func(tx *ReadTx) error) error {
+	seen, lg, err := s.readLocked(fn)
+	if lg != nil {
+		if syncErr := lg.wait(seen); syncErr != nil {
+			return syncErr
+		}
+	}
+
+	return err
+}
+
+func (s *Store) readLocked(fn func(tx *ReadTx) error) (seen int64, lg *appendLog, err error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return fn(&ReadTx{store: s, now: time.Now()})
+	tx := &ReadTx{store: s, now: time.Now()}
+	err = fn(tx)
+
+	return tx.seen, s.lg, err
 }
 
 // Write runs fn while the store is locked for writing. Everything fn does through tx
@@ -289,6 +308,10 @@ func (s *Store) Write(fn func(tx *Tx) error) error {
 
 // WriteRevision is Write that also reports the revision the write committed at, or the current
 // one when fn changed nothing. A write that fails reports zero.
+//
+// On a store with a log, it returns once the write is on disk, along with anything fn may have read.
+// Writes that arrive while the disk is busy share the next flush. If the log fails, every write
+// waiting for it gets the error, and so does every write after that until the store is opened again.
 func (s *Store) WriteRevision(fn func(tx *Tx) error) (int64, error) {
 	if replicate := s.replicator(); replicate != nil {
 		// No lock: the replicator takes it itself, once to work out what fn would change and
@@ -296,14 +319,35 @@ func (s *Store) WriteRevision(fn func(tx *Tx) error) (int64, error) {
 		return replicate(fn)
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if err := s.writeLocked(fn); err != nil {
+	rev, lg, err := s.writeLocal(fn)
+	if lg != nil {
+		if syncErr := lg.wait(rev); syncErr != nil {
+			return 0, syncErr
+		}
+	}
+	if err != nil {
 		return 0, err
 	}
 
-	return s.rev, nil
+	return rev, nil
+}
+
+// writeLocal is the half of a write that needs the store's lock. The caller waits for the returned log
+// to reach the returned revision.
+func (s *Store) writeLocal(fn func(tx *Tx) error) (rev int64, lg *appendLog, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.lg != nil {
+		// Before fn runs: a change the log cannot take must not reach memory either.
+		if failure := s.lg.failed(); failure != nil {
+			return 0, nil, fmt.Errorf("writes are refused since the log failed: %w", failure)
+		}
+	}
+
+	err = s.writeLocked(fn)
+
+	return s.rev, s.lg, err
 }
 
 // Revision is the revision of the last write that changed anything, and zero for a store nothing
@@ -312,10 +356,15 @@ func (s *Store) WriteRevision(fn func(tx *Tx) error) (int64, error) {
 // the index of the Raft entry that carried the write, so it only ever grows but skips the entries
 // that were not writes.
 func (s *Store) Revision() int64 {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	var rev int64
+	// A log that failed is reported by the writes it failed.
+	_ = s.Read(func(tx *ReadTx) error {
+		rev = tx.seeAll()
 
-	return s.rev
+		return nil
+	})
+
+	return rev
 }
 
 // Speculate runs fn the way Write would, then puts the keyspace back and returns only what fn
@@ -382,7 +431,7 @@ func (s *Store) writeAt(rev int64, fn func(tx *Tx) error) error {
 	err := fn(tx)
 	tx.reapExpired()
 
-	if commitErr := s.commit(tx.pending); commitErr != nil && err == nil {
+	if commitErr := s.commit(tx); commitErr != nil && err == nil {
 		err = commitErr
 	}
 
@@ -463,6 +512,20 @@ func (s *Store) Delete(key string) error {
 type ReadTx struct {
 	store *Store
 	now   time.Time
+	// seen is the newest revision anything the transaction returned depends on.
+	seen int64
+}
+
+// see records that the caller learned something written at rev.
+func (tx *ReadTx) see(rev int64) {
+	tx.seen = max(tx.seen, rev)
+}
+
+// seeAll is see for an answer that depends on the whole keyspace. It returns the store's revision.
+func (tx *ReadTx) seeAll() int64 {
+	tx.see(tx.store.rev)
+
+	return tx.store.rev
 }
 
 // Now is the instant the transaction started. Every expiry check inside one transaction
@@ -476,7 +539,15 @@ func (tx *ReadTx) Now() time.Time {
 // that write touches the key or because the write's sampling sweep reaches it.
 func (tx *ReadTx) Get(key string) (Entry, bool) {
 	entry, ok := tx.store.data[key]
-	if !ok || tx.expired(entry) {
+	if !ok {
+		tx.see(tx.store.removed)
+
+		return Entry{}, false
+	}
+
+	// An expiry is as much a part of the entry as its value, so finding it past counts too.
+	tx.see(entry.ModRevision)
+	if tx.expired(entry) {
 		return Entry{}, false
 	}
 
@@ -485,6 +556,8 @@ func (tx *ReadTx) Get(key string) (Entry, bool) {
 
 // Keys returns the live keys in an unspecified order.
 func (tx *ReadTx) Keys() []string {
+	tx.seeAll()
+
 	keys := make([]string, 0, len(tx.store.data))
 	for key, entry := range tx.store.data {
 		if !tx.expired(entry) {
@@ -501,6 +574,8 @@ func (tx *ReadTx) Keys() []string {
 // shared, so a caller must not modify it, and a key that has expired but not yet been
 // reclaimed is still listed, so a caller that cares must check it with Get.
 func (tx *ReadTx) SortedKeys() []string {
+	tx.seeAll()
+
 	tx.store.sortedMu.Lock()
 	defer tx.store.sortedMu.Unlock()
 
@@ -526,6 +601,8 @@ func (tx *ReadTx) Expiring() int {
 // and those that are not when it is clear. It does not assume the index is a subset of the
 // keyspace, so a key reclaimed without its index entry cannot make the count drift.
 func (tx *ReadTx) countExpiring(dead bool) int {
+	tx.seeAll()
+
 	count := 0
 	for key := range tx.store.expires {
 		if entry, ok := tx.store.data[key]; ok && tx.expired(entry) == dead {
@@ -712,6 +789,7 @@ func (tx *Tx) Flush() {
 	tx.store.sorted = nil
 	if !tx.speculative {
 		tx.store.signalFlush()
+		tx.store.removed = tx.rev
 	}
 	tx.record(&record{Op: opFlush, Rev: tx.rev})
 }
@@ -719,6 +797,9 @@ func (tx *Tx) Flush() {
 // remove deletes key as a change callers can see, so it marks the key's watchers.
 func (tx *Tx) remove(key string) {
 	tx.discard(key)
+	if !tx.speculative {
+		tx.store.removed = tx.rev
+	}
 	tx.signalChange(key)
 	tx.record(&record{Op: opDel, Key: key, Rev: tx.rev})
 }
@@ -805,6 +886,9 @@ func (tx *Tx) raise(rev int64) {
 // sample would decide whether an unrelated caller's optimistic commit went through.
 func (tx *Tx) discard(key string) {
 	tx.captureUndo(key)
+	if !tx.speculative {
+		tx.store.removed = max(tx.store.removed, tx.store.data[key].ModRevision)
+	}
 	delete(tx.store.data, key)
 	delete(tx.store.expires, key)
 	tx.store.sorted = nil

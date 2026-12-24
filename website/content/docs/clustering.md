@@ -25,7 +25,16 @@ $ redis-cli -p 6379 get greeting
 
 **A write that has returned is on disk.** The log is flushed and `fsync`ed before the command
 answers, so an acknowledged write survives a crash and not only a clean shutdown. The cost is
-that writes go no faster than the disk can sync.
+that one client writes no faster than the disk can sync. Writes that arrive while the disk is busy
+share the next flush, so many clients together are not held to that rate.
+
+**A value that has been read is on disk too.** A read that finds a value still on its way to the disk
+waits for it to arrive, so nobody acts on something a crash could take back. A read of anything older
+does not wait.
+
+**A log that fails stops writes.** After a write or a flush fails, as on a full disk, kvs cannot tell
+what reached the disk, so it refuses every write until it is restarted. It logs the error and keeps
+answering reads of what is known to be on disk.
 
 **A crash loses the record that was in flight and nothing before it.** A log whose last record
 was cut short stops being read there, kvs says how many bytes it dropped, and startup rewrites

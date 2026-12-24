@@ -9,6 +9,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/skyoo2003/kvs/internal/datadir"
@@ -110,11 +112,38 @@ func decodeRecord(line []byte) (record, error) {
 	return rec, nil
 }
 
+// logFile is what the log needs from its file, which is an *os.File outside the tests.
+type logFile interface {
+	io.ReadWriteCloser
+	Stat() (os.FileInfo, error)
+	Sync() error
+}
+
 // appendLog is the on-disk change log. Every committed write appends to it, and a Store built
 // by Open replays it before serving anything.
+//
+// Appending has two halves, so that the disk is never waited for under the store's lock. enqueue
+// runs under that lock and only adds to a buffer, which makes the order of the log the order of the
+// revisions. wait runs without it, and whoever gets there first writes and flushes everything
+// buffered so far, on behalf of everyone else waiting.
 type appendLog struct {
-	file *os.File
 	path string
+
+	// mu guards everything below except file, which belongs to whoever set flushing.
+	mu   sync.Mutex
+	idle *sync.Cond // signaled when flushing clears
+	file logFile
+	// buffered holds the records not handed to the file yet, up to and including revision queued.
+	buffered []byte
+	queued   int64
+	flushing bool
+	// failure is the first error the file gave. What reached the disk is unknown from then on, so
+	// it is never cleared: a later flush that succeeded would say nothing about this one.
+	failure error
+
+	// synced is the newest revision known to be on disk. It only changes under mu, and is atomic so
+	// that a read of settled data can check it without the lock.
+	synced atomic.Int64
 }
 
 // openLog opens, creating if needed, the log inside dir. The file is positioned for reading:
@@ -131,7 +160,10 @@ func openLog(dir string) (*appendLog, error) {
 		return nil, fmt.Errorf("open log: %w", err)
 	}
 
-	return &appendLog{file: file, path: path}, nil
+	lg := &appendLog{file: file, path: path}
+	lg.idle = sync.NewCond(&lg.mu)
+
+	return lg, nil
 }
 
 // replay feeds every record to apply, in the order they were written.
@@ -165,14 +197,72 @@ func (l *appendLog) replay(apply func(rec *record) error) error {
 	}
 }
 
-// append writes the records and flushes them before returning, so a write the caller has been
-// told succeeded has actually reached the disk.
+// enqueue adds the records of the write at rev. The caller holds the store's lock, and the write is
+// not on disk until wait says so.
+func (l *appendLog) enqueue(rev int64, lines frame) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	for _, line := range lines {
+		l.buffered = append(append(l.buffered, line...), '\n')
+	}
+	l.queued = rev
+}
+
+// wait returns once everything up to rev is on disk, or with the reason it may not be. The caller
+// must not hold the store's lock.
 //
-// ponytail: the flush happens under the store's write lock, which caps writes at the disk's
-// sync rate. Group commit, or a flush window of a second the way Redis does it, is the upgrade
-// path if that ceiling ever costs more than the guarantee is worth.
-func (l *appendLog) append(lines frame) error {
-	return writeLines(l.file, lines)
+// A revision past the last one queued belongs to a write whose values could not be encoded. It has
+// no record to wait for.
+func (l *appendLog) wait(rev int64) error {
+	if l.synced.Load() >= rev {
+		return nil
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	rev = min(rev, l.queued)
+	for l.synced.Load() < rev {
+		switch {
+		case l.failure != nil:
+			return l.failure
+		case l.flushing:
+			l.idle.Wait()
+		default:
+			l.flushLocked()
+		}
+	}
+
+	return nil
+}
+
+// flushLocked writes and flushes what is buffered. It lets go of mu while the disk works, which is
+// when the next batch gathers.
+func (l *appendLog) flushLocked() {
+	batch, upTo := l.buffered, l.queued
+	l.buffered, l.flushing = nil, true
+	l.mu.Unlock()
+
+	err := appendAndSync(l.file, batch)
+
+	l.mu.Lock()
+	l.flushing = false
+	if err != nil {
+		l.failure = err
+		log.Printf("kvs: %s failed, refusing writes until a restart: %v", l.path, err)
+	} else {
+		l.synced.Store(upTo)
+	}
+	l.idle.Broadcast()
+}
+
+// failed is the error that stopped the log, or nil while it works.
+func (l *appendLog) failed() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	return l.failure
 }
 
 // rewrite replaces the log with one holding just the records given and leaves it open for
@@ -223,9 +313,34 @@ func (l *appendLog) rewrite(lines frame) error {
 	return nil
 }
 
+// close flushes what is still buffered and lets the file go. Nothing may be enqueued once it starts.
 func (l *appendLog) close() error {
-	if err := l.file.Close(); err != nil {
+	l.mu.Lock()
+	last := l.queued
+	l.mu.Unlock()
+
+	flushErr := l.wait(last)
+
+	// A flush that failed or finished may still be on its way out in another goroutine.
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for l.flushing {
+		l.idle.Wait()
+	}
+
+	if err := l.file.Close(); err != nil && flushErr == nil {
 		return fmt.Errorf("close log: %w", err)
+	}
+
+	return flushErr
+}
+
+func appendAndSync(file logFile, batch []byte) error {
+	if _, err := file.Write(batch); err != nil {
+		return fmt.Errorf("write log: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("flush log: %w", err)
 	}
 
 	return nil
