@@ -1,5 +1,7 @@
 # KVS
 
+**A small key-value store that speaks RESP to your Redis client.**
+
 KVS is a lightweight key-value store and server written in Go. Import it as a library, or run it
 as a server that existing Redis and Valkey clients can connect to. The server answers a
 [subset of Redis commands](https://skyoo2003.github.io/kvs/docs/redis-api/), not all of them,
