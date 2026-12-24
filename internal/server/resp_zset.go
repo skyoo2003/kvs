@@ -4,7 +4,6 @@ import (
 	"maps"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/skyoo2003/kvs/pkg/kvs"
@@ -462,8 +461,8 @@ func respParseScoreBound(raw []byte) (respScoreBound, error) {
 		bound.exclusive, text = true, after
 	}
 
-	value, err := strconv.ParseFloat(text, 64)
-	if err != nil || math.IsNaN(value) {
+	value, err := respParseFloat(text)
+	if err != nil {
 		return bound, errRESPMinMaxFloat
 	}
 	bound.value = value
@@ -473,12 +472,7 @@ func respParseScoreBound(raw []byte) (respScoreBound, error) {
 
 // respParseScore reads a ZADD score. Redis accepts the infinities but refuses NaN.
 func respParseScore(raw []byte) (float64, error) {
-	score, err := strconv.ParseFloat(string(raw), 64)
-	if err != nil || math.IsNaN(score) {
-		return 0, errRESPNotFloat
-	}
-
-	return score, nil
+	return respParseFloat(string(raw))
 }
 
 func respParseWithScores(args [][]byte) (bool, error) {
