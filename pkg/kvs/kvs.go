@@ -977,7 +977,7 @@ func (tx *Tx) record(rec *record) {
 	tx.pending = append(tx.pending, *rec)
 }
 
-// restore applies one replayed record. A key already past its expiry is dropped rather than
+// restore applies one replayed record. A key already past its expiry is removed rather than
 // restored: it would not be visible anyway, and dropping it here keeps it out of the rewrite
 // that follows.
 //
@@ -995,7 +995,9 @@ func (tx *Tx) restore(rec *record) error {
 		tx.raise(rec.Rev)
 	case opSet:
 		if !rec.ExpiresAt.IsZero() && !rec.ExpiresAt.After(tx.now) {
-			// Gone, but its revision was handed out all the same.
+			// Gone, and with it whatever an earlier record left under the key, which would otherwise
+			// come back to life. Its revision was handed out all the same.
+			tx.Delete(rec.Key)
 			tx.raise(rec.Rev)
 
 			return nil
