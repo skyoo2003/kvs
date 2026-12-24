@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"log"
 	"maps"
 	"slices"
 	"sync"
@@ -147,27 +148,50 @@ func (s *Store) load(lg *appendLog) error {
 		return err
 	}
 
-	live, err := s.snapshot()
+	records, release, err := s.Freeze()
+	defer release()
 	if err != nil {
 		return err
 	}
 
-	return lg.rewrite(live)
+	return lg.rewrite(records)
+}
+
+// compact rewrites a log that has outgrown the keyspace. It runs beside reads and writes, which it
+// holds up only while it lists the entries and while it swaps the files.
+func (s *Store) compact(lg *appendLog) {
+	s.mu.Lock()
+	if s.lg != lg {
+		s.mu.Unlock()
+		lg.endCompaction()
+
+		return
+	}
+	live, codec, rev, now := s.freezeLocked(), s.codec, s.rev, time.Now()
+	lg.startCopying()
+	s.mu.Unlock()
+	defer s.thaw()
+
+	err := lg.rewrite(encodeAll(snapshotRecords(live, rev, now), codec))
+	lg.endCompaction()
+	if err != nil && !errors.Is(err, errClosing) && lg.failed() == nil {
+		log.Printf("kvs: compacting %s failed, will try again once it has doubled: %v", lg.path, err)
+	}
 }
 
 // Close releases the append log. A Store from NewStore has none, so closing it does nothing,
 // and closing twice is safe.
 func (s *Store) Close() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	lg := s.lg
+	s.lg = nil
+	s.mu.Unlock()
 
-	if s.lg == nil {
+	if lg == nil {
 		return nil
 	}
 
-	lg := s.lg
-	s.lg = nil
-
+	// Without the lock, which a compaction under way needs before it can stop.
 	return lg.close()
 }
 
@@ -403,6 +427,9 @@ func (s *Store) WriteRevision(fn func(tx *Tx) error) (int64, error) {
 	if lg != nil {
 		if syncErr := lg.wait(rev); syncErr != nil {
 			return 0, syncErr
+		}
+		if lg.claimCompaction() {
+			go s.compact(lg)
 		}
 	}
 	if err != nil {

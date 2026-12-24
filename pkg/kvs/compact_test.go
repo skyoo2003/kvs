@@ -1,0 +1,188 @@
+package kvs
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func openListStore(t *testing.T, dir string, floor int64) *Store {
+	t.Helper()
+
+	store, err := Open(dir, mutableCodec{})
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	store.lg.floor = floor
+
+	return store
+}
+
+// waitForCompaction returns once no compaction is under way.
+func waitForCompaction(store *Store) {
+	lg := store.lg
+	lg.mu.Lock()
+	defer lg.mu.Unlock()
+	for lg.compacting {
+		lg.idle.Wait()
+	}
+}
+
+// Compacting must be invisible: nothing acknowledged goes missing or happens twice, whether it was
+// written before the snapshot, while it was being copied, or as the files changed places.
+func TestCompactionWhileWritingLosesNothing(t *testing.T) {
+	dir := t.TempDir()
+	const floor = 8 << 10
+	store := openListStore(t, dir, floor)
+
+	const writers, rounds, keep = 8, 60, 5
+	padding := strings.Repeat("x", 100)
+	var wg sync.WaitGroup
+	for writer := range writers {
+		wg.Go(func() {
+			key := "list-" + strconv.Itoa(writer)
+			for i := range rounds {
+				if err := store.Write(func(tx *Tx) error {
+					entry, ok := tx.Get(key)
+					if !ok {
+						entry.Value = &[]string{}
+					}
+					list, _ := entry.Value.(*[]string)
+					*list = append(*list, strconv.Itoa(i)+padding)
+					if len(*list) > keep {
+						*list = slices.Delete(*list, 0, 1)
+					}
+					tx.Set(key, entry)
+
+					return nil
+				}); err != nil {
+					t.Errorf("Write() error = %v", err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	waitForCompaction(store)
+
+	// Every write logs a list of up to five items, so without compaction this is far past a megabyte
+	// of base64, and with it a small multiple of what is alive.
+	info, err := os.Stat(filepath.Join(dir, logName))
+	if err != nil {
+		t.Fatalf("Stat() error = %v", err)
+	}
+	if limit := int64(100 << 10); info.Size() > limit {
+		t.Errorf("log is %d bytes after compacting, want at most %d", info.Size(), limit)
+	}
+
+	rev := store.Revision()
+	if rev != writers*rounds {
+		t.Errorf("Revision() = %d, want %d", rev, writers*rounds)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	reopened := openListStore(t, dir, floor)
+	if got := reopened.Revision(); got != rev {
+		t.Errorf("Revision() after a restart = %d, want %d", got, rev)
+	}
+	var want []string
+	for i := rounds - keep; i < rounds; i++ {
+		want = append(want, strconv.Itoa(i)+padding)
+	}
+	for writer := range writers {
+		if got := stored(t, reopened, "list-"+strconv.Itoa(writer)); !slices.Equal(got, want) {
+			t.Errorf("list %d after a restart = %.40v, want %.40v", writer, got, want)
+		}
+	}
+}
+
+// A compaction that cannot finish leaves the old log in charge, and is not tried again at every write.
+func TestAFailedCompactionChangesNothing(t *testing.T) {
+	dir := t.TempDir()
+	store := openListStore(t, dir, 1)
+
+	// A directory in the way of the new file.
+	blocker := filepath.Join(dir, compactName, "in-the-way")
+	if err := os.MkdirAll(blocker, 0o750); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	push(t, store, "list", "a")
+	waitForCompaction(store)
+	if store.lg.claimCompaction() {
+		t.Error("a compaction is due again right after one failed")
+		store.lg.endCompaction()
+	}
+	if err := os.RemoveAll(filepath.Join(dir, compactName)); err != nil {
+		t.Fatalf("RemoveAll() error = %v", err)
+	}
+
+	for _, item := range []string{"b", "c", "d", "e"} {
+		push(t, store, "list", item)
+		waitForCompaction(store)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	// What a crash part-way through a compaction leaves behind has no say in a restart.
+	if err := os.WriteFile(filepath.Join(dir, compactName), []byte(`{"op":"flush"}`), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	want := []string{"a", "b", "c", "d", "e"}
+	if got := stored(t, openListStore(t, dir, 1), "list"); !slices.Equal(got, want) {
+		t.Fatalf("list after a restart = %v, want %v", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, compactName)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Stat() of the leftover error = %v, want it gone", err)
+	}
+}
+
+// A write that is only buffered when the files change places is in the new one, and is not on disk
+// before that one is.
+func TestCompactionTakesOverWhatIsBuffered(t *testing.T) {
+	dir := t.TempDir()
+	store := openListStore(t, dir, compactFloor)
+	push(t, store, "list", "a")
+
+	store.mu.Lock()
+	live, rev := store.freezeLocked(), store.rev
+	store.lg.compacting = true
+	store.lg.startCopying()
+	store.mu.Unlock()
+
+	// Straight into the buffer, as a write is before it waits.
+	if _, _, err := store.writeLocal(func(tx *Tx) error {
+		tx.Set("late", Entry{Value: &[]string{"b"}})
+
+		return nil
+	}); err != nil {
+		t.Fatalf("writeLocal() error = %v", err)
+	}
+	if err := store.lg.rewrite(encodeAll(snapshotRecords(live, rev, time.Now()), mutableCodec{})); err != nil {
+		t.Fatalf("rewrite() error = %v", err)
+	}
+	store.lg.endCompaction()
+	store.thaw()
+
+	if got := store.lg.synced.Load(); got != store.rev {
+		t.Errorf("synced = %d after the switch, want %d", got, store.rev)
+	}
+	if got := logRecords(t, dir); got != 3 {
+		t.Errorf("log holds %d records, want the revision and two keys", got)
+	}
+	push(t, store, "late", "c")
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if got := stored(t, openListStore(t, dir, compactFloor), "late"); !slices.Equal(got, []string{"b", "c"}) {
+		t.Errorf("late write after a restart = %v, want [b c]", got)
+	}
+}

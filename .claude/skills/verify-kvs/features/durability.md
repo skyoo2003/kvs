@@ -35,6 +35,7 @@ Preconditions:
 - SIGKILL proves the write reached the operating system. It does not prove the fsync; only losing
   power does.
 - Only edit `$S/data0` while the node is stopped.
-- The log is compacted at startup, so its size can shrink across a restart. That is not data loss.
+- The log is compacted at startup and once it passes 64 MiB, so its size can shrink. That is not data
+  loss.
 - `down` followed by `up` reuses a run's evidence directory: the transcript is appended to, but
   `node0.log` is overwritten. Use a new `KVS_VERIFY_RUN` for the memory step to keep both.
