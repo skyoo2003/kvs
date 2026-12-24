@@ -595,3 +595,29 @@ func (s *memorySink) Read(p []byte) (int, error) {
 func (s *memorySink) Close() error  { return nil }
 func (s *memorySink) ID() string    { return "memory" }
 func (s *memorySink) Cancel() error { return nil }
+
+// A second node under a taken id would replace the first in the membership, and neither would say so.
+func TestJoinRefusesATakenIDAtAnotherAddress(t *testing.T) {
+	nodes := startCluster(t, 2)
+	leader := waitForLeader(t, nodes)
+
+	for _, node := range nodes {
+		if err := leader.node.Join(node.id, reserveAddr(t)); err == nil {
+			t.Errorf("Join(%s) at another address error = nil, want a refusal", node.id)
+		}
+		if err := leader.node.Join(node.id, node.raftAddr); err != nil {
+			t.Errorf("Join(%s) at its own address error = %v, want nil", node.id, err)
+		}
+	}
+
+	// The first node is recorded by IP, so a name for that IP is the same address.
+	_, port, _ := net.SplitHostPort(nodes[0].raftAddr)
+	if err := leader.node.Join(nodes[0].id, "localhost:"+port); err != nil {
+		t.Errorf("Join() by host name error = %v, want nil", err)
+	}
+
+	if err := leader.store.Put("after", "refusal"); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+	nodes[1].mustEventuallyHold(t, "after", "refusal")
+}
