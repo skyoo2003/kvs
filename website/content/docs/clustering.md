@@ -69,6 +69,25 @@ joining reuses the RESP listener through a `KVS.JOIN` command, so there is no se
 second way to authenticate. A joining node keeps asking until it is let in, because the node it
 asks may not have elected anyone yet.
 
+### Replacing a node
+
+A dead node still counts towards the majority, because the cluster expects it back. Add a
+replacement without removing it and three nodes become four members, where a second failure stops
+writes with two nodes still running. So remove the node that is not coming back, then start the
+new one:
+
+```sh
+$ redis-cli -p 6381 KVS.LEAVE 127.0.0.1:6383     # on the leader, with the dead node's --node-id
+OK
+$ kvs serve --data-dir /var/lib/kvs4 --raft-addr 127.0.0.1:7904 --resp-addr 127.0.0.1:6384 \
+            --join 127.0.0.1:6381
+```
+
+Stop the node before removing it, and do not start it again: one started with `--join` puts itself
+back. The leader refuses to remove itself, so stop it first and ask the leader that takes over.
+Removing a member needs a majority like any write, so do it before a second node fails. A member
+that moves to another `--raft-addr` has to be removed first too.
+
 ### What it promises
 
 **An acknowledged write survives losing a minority.** A majority has it on disk before the

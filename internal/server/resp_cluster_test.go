@@ -15,9 +15,11 @@ type fakeCluster struct {
 	leader   bool
 	leaderID string
 	peers    int
+	err      error
 }
 
-func (f *fakeCluster) Join(string, string) error { return nil }
+func (f *fakeCluster) Join(string, string) error { return f.err }
+func (f *fakeCluster) Leave(string) error        { return f.err }
 func (f *fakeCluster) LeaderID() string          { return f.leaderID }
 func (f *fakeCluster) IsLeader() bool            { return f.leader }
 func (f *fakeCluster) Peers() int                { return f.peers }
@@ -188,5 +190,27 @@ func TestHelloRoleMatchesInfo(t *testing.T) {
 	}
 	if !slices.Contains(server.replicationInfo(), "role:"+server.replicationRole()) {
 		t.Error("INFO and HELLO disagree about this node's role")
+	}
+}
+
+func TestMembershipCommandsAnswerWhatTheClusterSaid(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		cluster clusterNode
+		want    string
+	}{
+		{"done", &fakeCluster{}, "+OK"},
+		{"not the leader", &fakeCluster{err: &kvs.NotLeaderError{Leader: "127.0.0.1:6381"}}, "-MOVED 0 127.0.0.1:6381"},
+		{"refused", &fakeCluster{err: errors.New("node id x is not in the cluster")}, "-ERR node id x is not in the cluster"},
+		{"no cluster", nil, "-ERR this node is not running in a cluster"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := NewRESPServer(nil, "")
+			server.SetCluster(tt.cluster)
+
+			client := newRESPClientTo(t, server)
+			client.do(tt.want+respCRLF, "KVS.LEAVE", "x")
+			client.do(tt.want+respCRLF, "KVS.JOIN", "x", "127.0.0.1:7901")
+		})
 	}
 }

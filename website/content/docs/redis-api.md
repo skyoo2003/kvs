@@ -154,6 +154,10 @@ admit another node as a voting member. `kvs serve --join` sends it for you; it i
 listener rather than a port of its own so that joining authenticates the same way everything
 else does.
 
+`KVS.LEAVE <node-id>` asks the leader to drop a member, and answers an error for an id that is not
+in the cluster or is the leader's own. See
+[Replacing a node](../clustering/#replacing-a-node).
+
 ## Behaviour worth knowing
 
 These are the places kvs answers correctly but not identically to Redis.
@@ -253,9 +257,9 @@ ACLs beyond a single password, RESP3 push and attribute types, `MONITOR`, `OBJEC
 operations, `GEO`, and HyperLogLog.
 
 **Redis's replication and cluster commands** are absent — `REPLICAOF`, `SLAVEOF`, `WAIT`, and
-the `CLUSTER` family. kvs does replicate and does cluster, through Raft and its own `KVS.JOIN`,
-but none of it is driven by Redis's commands, and it does not shard, so there are no slots to
-report. See [Durability and Clustering](../clustering/).
+the `CLUSTER` family. kvs does replicate and does cluster, through Raft and its own `KVS.JOIN`
+and `KVS.LEAVE`, but none of it is driven by Redis's commands, and it does not shard, so there are
+no slots to report. See [Durability and Clustering](../clustering/).
 
 **RDB and AOF files** are absent as formats. `--data-dir` keeps an append log of its own that
 serves the same purpose, and there is no `SAVE`, `BGSAVE`, or `BGREWRITEAOF` to drive it: the log
