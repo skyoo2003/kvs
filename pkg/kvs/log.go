@@ -94,7 +94,22 @@ type frame [][]byte
 
 // encodeRecord renders one record as the line the log stores and the wire carries. The log and
 // replication share it, so a replica applies the same bytes the leader wrote down.
-func encodeRecord(rec *record) ([]byte, error) {
+//
+// This is the one place a stored value becomes bytes, and so the one place that needs a codec. An empty
+// keyspace snapshots without one, revision and all, and a keyspace holding a single key does not.
+func encodeRecord(rec *record, codec Codec) ([]byte, error) {
+	if rec.Op == opSet {
+		if codec == nil {
+			return nil, ErrNoCodec
+		}
+
+		value, err := codec.Encode(rec.value)
+		if err != nil {
+			return nil, fmt.Errorf("encode %q: %w", rec.Key, err)
+		}
+		rec.Value = value
+	}
+
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return nil, fmt.Errorf("encode record %q: %w", rec.Key, err)

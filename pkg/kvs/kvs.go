@@ -9,6 +9,7 @@ package kvs
 import (
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
 	"sync"
@@ -73,6 +74,11 @@ type Store struct {
 	// removed is the newest revision that took a key away. A read that finds nothing cannot tell which
 	// write it has to thank for that, so it answers for this one.
 	removed int64
+	// snapshots counts the Freezes whose entries are still being read outside the lock, and thawed
+	// holds the keys whose value has been copied since the newest of them. While there is one, a write
+	// transaction may only be handed a thawed value, because a caller may change it in place.
+	snapshots int
+	thawed    map[string]struct{}
 	// lg is the append log the keyspace survives a restart through. A Store from NewStore
 	// has none and keeps everything in memory, which is what a caller who only wants a cache
 	// gets by default.
@@ -168,43 +174,132 @@ func (s *Store) Close() error {
 // snapshot is the live keyspace as a frame, which is what the log is rewritten from and what a
 // replica is handed before the stream starts.
 func (s *Store) snapshot() (frame, error) {
+	records, release, err := s.Freeze()
+	defer release()
+	if err != nil {
+		return nil, err
+	}
+
 	var lines frame
+	for line, encodeErr := range records {
+		if encodeErr != nil {
+			return nil, encodeErr
+		}
+		lines = append(lines, line)
+	}
 
-	err := s.Read(func(tx *ReadTx) error {
-		tx.seeAll()
-
-		var snapErr error
-		lines, snapErr = s.snapshotLocked()
-
-		return snapErr
-	})
-
-	return lines, err
+	return lines, nil
 }
 
-// snapshotLocked builds the snapshot without taking the lock, for the callers that already
-// hold it. Follow is one, and it has to be: a snapshot taken outside the lock it registers
-// under would either miss a write or repeat one.
-func (s *Store) snapshotLocked() (frame, error) {
+// Freeze takes a snapshot without holding up writes while it is encoded. The store is locked only for
+// as long as it takes to list the entries; records encodes them one by one as it is ranged over, and
+// what it yields is the keyspace as it stood when Freeze returned, whatever is written meanwhile.
+//
+// The caller calls release when it is done with records, and may call it more than once, but not from
+// inside a Read or Write callback, because it takes the store lock itself. Until then the first write
+// to touch a key copies the value it finds there.
+//
+// Exported for internal/cluster to reach across the package boundary, and outside the v1
+// compatibility promise: see website/content/docs/compatibility.md.
+func (s *Store) Freeze() (records iter.Seq2[[]byte, error], release func(), err error) {
+	s.mu.Lock()
+	live, codec, rev, lg := s.freezeLocked(), s.codec, s.rev, s.lg
+	s.mu.Unlock()
 	now := time.Now()
-	live := make([]record, 0, len(s.data)+1)
 
-	if s.rev > 0 {
-		live = append(live, record{Op: opRev, Rev: s.rev})
+	if lg != nil {
+		// A snapshot shows everything there is, so it waits for the disk like any other read.
+		if err := lg.wait(rev); err != nil {
+			s.thaw()
+
+			return nil, func() {}, err
+		}
 	}
 
+	return encodeAll(snapshotRecords(live, rev, now), codec), sync.OnceFunc(s.thaw), nil
+}
+
+// frozen is one entry of a snapshot. It is all that is gathered under the lock, so it is kept small.
+type frozen struct {
+	key   string
+	entry Entry
+}
+
+// freezeLocked lists the entries and has writes leave their values alone until thaw. The caller holds
+// the lock for writing.
+func (s *Store) freezeLocked() []frozen {
+	live := make([]frozen, 0, len(s.data))
 	for key, entry := range s.data {
-		if !entry.ExpiresAt.IsZero() && !entry.ExpiresAt.After(now) {
-			continue
+		live = append(live, frozen{key: key, entry: entry})
+	}
+
+	s.snapshots++
+	// What was copied for an earlier snapshot is part of this one, and so has to be copied again.
+	s.thawed = make(map[string]struct{})
+
+	return live
+}
+
+func (s *Store) thaw() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.snapshots--
+	if s.snapshots == 0 {
+		s.thawed = nil
+	}
+}
+
+// ownValue returns entry, stored under key, with a value the caller may change in place. That is the
+// stored one unless a snapshot still has to read it, in which case a copy takes its place in the store.
+func (s *Store) ownValue(key string, entry Entry) Entry {
+	if s.snapshots == 0 || s.codec == nil {
+		return entry
+	}
+
+	if _, ok := s.thawed[key]; !ok {
+		entry.Value = s.codec.Clone(entry.Value)
+		s.data[key] = entry
+		s.thawed[key] = struct{}{}
+	}
+
+	return entry
+}
+
+// snapshotRecords is a snapshot taken at rev as the records that rebuild it, without the entries that
+// had expired by now.
+func snapshotRecords(live []frozen, rev int64, now time.Time) iter.Seq[*record] {
+	return func(yield func(*record) bool) {
+		if rev > 0 && !yield(&record{Op: opRev, Rev: rev}) {
+			return
 		}
 
-		live = append(live, record{
-			Op: opSet, Key: key, value: entry.Value, ExpiresAt: entry.ExpiresAt,
-			Rev: entry.ModRevision, CreateRev: entry.CreateRevision,
-		})
-	}
+		for _, item := range live {
+			entry := item.entry
+			if !entry.ExpiresAt.IsZero() && !entry.ExpiresAt.After(now) {
+				continue
+			}
 
-	return s.encodeFrame(live)
+			if !yield(&record{
+				Op: opSet, Key: item.key, value: entry.Value, ExpiresAt: entry.ExpiresAt,
+				Rev: entry.ModRevision, CreateRev: entry.CreateRevision,
+			}) {
+				return
+			}
+		}
+	}
+}
+
+// encodeAll renders records one at a time, stopping at the first that fails.
+func encodeAll(records iter.Seq[*record], codec Codec) iter.Seq2[[]byte, error] {
+	return func(yield func([]byte, error) bool) {
+		for rec := range records {
+			line, err := encodeRecord(rec, codec)
+			if !yield(line, err) || err != nil {
+				return
+			}
+		}
+	}
 }
 
 // encodeFrame renders what a transaction changed as the lines the log stores and replicas
@@ -214,22 +309,7 @@ func (s *Store) encodeFrame(pending []record) (frame, error) {
 	lines := make(frame, 0, len(pending))
 
 	for i := range pending {
-		if pending[i].Op == opSet {
-			// The one place a stored value becomes bytes, and so the one place worth checking.
-			// Nothing to encode needs no codec, which is why an empty keyspace snapshots without
-			// one, revision and all, and a keyspace holding a single key does not.
-			if s.codec == nil {
-				return nil, ErrNoCodec
-			}
-
-			value, err := s.codec.Encode(pending[i].value)
-			if err != nil {
-				return nil, fmt.Errorf("encode %q: %w", pending[i].Key, err)
-			}
-			pending[i].Value = value
-		}
-
-		line, err := encodeRecord(&pending[i])
+		line, err := encodeRecord(&pending[i], s.codec)
 		if err != nil {
 			return nil, err
 		}
@@ -763,9 +843,11 @@ func (tx *Tx) Get(key string) (Entry, bool) {
 		// The caller is free to change a container in place, so while speculating it may only
 		// ever be given one it is free to ruin.
 		entry.Value = tx.store.codec.Clone(entry.Value)
+
+		return entry, true
 	}
 
-	return entry, true
+	return tx.store.ownValue(key, entry), true
 }
 
 // Set stores entry under key, replacing whatever was there. The key keeps its CreateRevision

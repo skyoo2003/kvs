@@ -31,6 +31,8 @@ func Open(dir string, codec Codec) (*Store, error)
 
 func (s *Store) Close() error
 
+func (s *Store) Freeze() (records iter.Seq2[[]byte, error], release func(), err error)
+
 func (s *Store) Read(fn func(tx *ReadTx) error) error
 
 func (s *Store) Write(fn func(tx *Tx) error) error
