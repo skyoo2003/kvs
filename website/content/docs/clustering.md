@@ -69,6 +69,25 @@ joining reuses the RESP listener through a `KVS.JOIN` command, so there is no se
 second way to authenticate. A joining node keeps asking until it is let in, because the node it
 asks may not have elected anyone yet.
 
+### Replacing a node
+
+A dead node still counts towards the majority, because the cluster expects it back. Add a
+replacement without removing it and three nodes become four members, where a second failure stops
+writes with two nodes still running. So remove the node that is not coming back, then start the
+new one:
+
+```sh
+$ redis-cli -p 6381 KVS.LEAVE 127.0.0.1:6383     # on the leader, with the dead node's --node-id
+OK
+$ kvs serve --data-dir /var/lib/kvs4 --raft-addr 127.0.0.1:7904 --resp-addr 127.0.0.1:6384 \
+            --join 127.0.0.1:6381
+```
+
+Stop the node before removing it, and do not start it again: one started with `--join` puts itself
+back. The leader refuses to remove itself, so stop it first and ask the leader that takes over.
+Removing a member needs a majority like any write, so do it before a second node fails. A member
+that moves to another `--raft-addr` has to be removed first too.
+
 ### What it promises
 
 **An acknowledged write survives losing a minority.** A majority has it on disk before the
@@ -195,7 +214,11 @@ changes its own layout.
 
 **`--node-id` is required when there is no RESP listener.** It defaults to `--resp-addr`, so
 `--resp-addr none` leaves nothing to borrow and `serve` refuses to start rather than join a
-cluster under a blank name.
+cluster under a blank name. It is required too when `--resp-addr` names no host, as `:6379` and
+`0.0.0.0:6379` do in a container: every node would borrow the same identity. A new node is refused
+at startup; one that already has Raft data under such an identity starts with a warning, because
+the identity cannot be changed afterwards. `KVS.JOIN` refuses an identity that is already in the
+cluster at another address.
 
 **`--raft-addr` has to be an address, not just a port.** The other nodes are given it to dial, so
 a bare `:7901` is refused at startup — `local bind address is not advertisable` — where

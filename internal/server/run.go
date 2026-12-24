@@ -7,11 +7,17 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/skyoo2003/kvs/internal/cluster"
+	"github.com/skyoo2003/kvs/internal/datadir"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
+
+// shutdownTimeout is how long open HTTP requests and gRPC calls get to finish once kvs is told to stop.
+const shutdownTimeout = 5 * time.Second
 
 // Listeners carries the bound listeners RunListeners serves. A nil field disables that
 // protocol.
@@ -118,6 +124,17 @@ func startCluster(ctx context.Context, cfg Config, store *kvs.Store) (*cluster.N
 	if cfg.NodeID == "" {
 		return nil, errors.New("a cluster needs --node-id when there is no --resp-addr to borrow")
 	}
+	if namesNoHost(cfg.NodeID) {
+		// The id is part of the Raft state, so a node that already has some cannot change it.
+		// Refusing that one would strand its data.
+		if _, err := os.Stat(filepath.Join(cfg.DataDir, datadir.RaftName)); err != nil {
+			return nil, fmt.Errorf("node id %q names no host, so other nodes would share it and clients "+
+				"could not be sent to it: set --node-id to the address clients reach this node on", cfg.NodeID)
+		}
+
+		log.Printf("kvs: node id %q names no host, so clients cannot be sent to this node; "+
+			"no other node may use the same id", cfg.NodeID)
+	}
 
 	node, err := cluster.Start(cluster.Config{
 		NodeID:   cfg.NodeID,
@@ -135,6 +152,18 @@ func startCluster(ctx context.Context, cfg Config, store *kvs.Store) (*cluster.N
 	}
 
 	return node, nil
+}
+
+// namesNoHost reports whether id is a listen address such as :6379 or 0.0.0.0:6379, which is the
+// same on every machine. An id that is not an address at all is a name, and names are fine.
+func namesNoHost(id string) bool {
+	host, _, err := net.SplitHostPort(id)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+
+	return host == "" || (ip != nil && ip.IsUnspecified())
 }
 
 // membership converts a possibly absent node into an interface that is genuinely nil when there
@@ -191,12 +220,22 @@ func runListeners(
 
 	select {
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 
-		grpcServer.GracefulStop()
+		// GracefulStop waits for every open stream, and a health Watch never ends by itself. Stop
+		// cuts those off, which is also what makes GracefulStop return.
+		context.AfterFunc(shutdownCtx, grpcServer.Stop)
+		grpcDone := make(chan struct{})
+		go func() {
+			defer close(grpcDone)
+			grpcServer.GracefulStop()
+		}()
+
 		_ = respServer.Close()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		err := httpServer.Shutdown(shutdownCtx)
+		<-grpcDone
+		if err != nil {
 			return fmt.Errorf("shutdown http: %w", err)
 		}
 

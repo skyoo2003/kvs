@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -293,14 +294,70 @@ func (n *Node) Join(id, addr string) error {
 		return &kvs.NotLeaderError{Leader: n.LeaderID()}
 	}
 
+	members := n.raft.GetConfiguration()
+	if err := members.Error(); err != nil {
+		return fmt.Errorf("read the cluster membership: %w", err)
+	}
+
 	// Re-adding a member that is already there is how a restarted node rejoins, so it is not
-	// treated as a mistake.
-	future := n.raft.AddVoter(raft.ServerID(id), raft.ServerAddress(addr), 0, applyTimeout)
+	// treated as a mistake. The same id at another address is a second node: letting it in would
+	// point the cluster at it and leave the first one out.
+	for _, server := range members.Configuration().Servers {
+		if string(server.ID) == id && !sameAddr(string(server.Address), addr) {
+			return fmt.Errorf("node id %s is already in the cluster at %s: give each node its own --node-id",
+				id, server.Address)
+		}
+	}
+
+	// The index makes Raft refuse this if the membership changed since it was checked above.
+	future := n.raft.AddVoter(raft.ServerID(id), raft.ServerAddress(addr), members.Index(), applyTimeout)
 	if err := future.Error(); err != nil {
 		return fmt.Errorf("add %s to the cluster: %w", id, err)
 	}
 
 	return nil
+}
+
+// Leave takes a node out of the membership, so that a majority is no longer counted against a node
+// that is not coming back. Only the leader can, and not for itself: Raft would stop it right after.
+func (n *Node) Leave(id string) error {
+	if n.raft.State() != raft.Leader {
+		return &kvs.NotLeaderError{Leader: n.LeaderID()}
+	}
+	if id == n.id {
+		return fmt.Errorf("node id %s is the leader: stop it, then send this to the new leader", id)
+	}
+
+	members := n.raft.GetConfiguration()
+	if err := members.Error(); err != nil {
+		return fmt.Errorf("read the cluster membership: %w", err)
+	}
+
+	// Raft reports success for an id it does not know, which would hide a typing mistake.
+	if !slices.ContainsFunc(members.Configuration().Servers, func(server raft.Server) bool {
+		return string(server.ID) == id
+	}) {
+		return fmt.Errorf("node id %s is not in the cluster", id)
+	}
+
+	if err := n.raft.RemoveServer(raft.ServerID(id), members.Index(), applyTimeout).Error(); err != nil {
+		return fmt.Errorf("remove %s from the cluster: %w", id, err)
+	}
+
+	return nil
+}
+
+// sameAddr reports whether two addresses reach the same place. The first node of a cluster is
+// recorded by IP and the others as they were typed, so a name has to match the IP it stands for.
+func sameAddr(a, b string) bool {
+	if a == b {
+		return true
+	}
+
+	resolvedA, errA := net.ResolveTCPAddr("tcp", a)
+	resolvedB, errB := net.ResolveTCPAddr("tcp", b)
+
+	return errA == nil && errB == nil && resolvedA.String() == resolvedB.String()
 }
 
 func (n *Node) IsLeader() bool {

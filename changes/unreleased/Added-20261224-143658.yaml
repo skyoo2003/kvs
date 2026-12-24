@@ -1,0 +1,5 @@
+kind: Added
+body: "KVS.LEAVE <node-id>" removes a cluster member, so a node that is not coming back stops counting towards the majority.
+time: 2026-12-24T14:36:58.000000+09:00
+custom:
+  Issue: "292"
