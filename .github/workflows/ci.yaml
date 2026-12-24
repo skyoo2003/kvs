@@ -20,6 +20,8 @@ on:
     - "Makefile"
     - ".github/workflows/**"
     - "**/*.tmpl"
+    - "changes/**"
+    - ".changie.yaml"
   pull_request:
     branches:
     - main
@@ -39,6 +41,8 @@ on:
     - "Makefile"
     - ".github/workflows/**"
     - "**/*.tmpl"
+    - "changes/**"
+    - ".changie.yaml"
 
 permissions:
   contents: read
@@ -67,6 +71,11 @@ jobs:
         version: v2.12.2
     - name: Go test
       run: make test
+    # A fragment that does not parse otherwise shows only when a release is cut.
+    - name: Check the changelog fragments
+      run: go run github.com/miniscruff/changie@v1.27.0 batch patch --dry-run
+      env:
+        GOTOOLCHAIN: auto # changie needs a newer Go than go.mod names, and setup-go pins that one.
     - name: Verify third-party notices
       run: make notice
     - name: Go build
