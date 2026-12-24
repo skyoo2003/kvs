@@ -1,6 +1,7 @@
 package kvs
 
 import (
+	"runtime"
 	"strconv"
 	"testing"
 )
@@ -28,10 +29,26 @@ func BenchmarkPut(b *testing.B) {
 	benchPut(b, NewStore())
 }
 
-// BenchmarkPutDurable is the same write with the append log on. Every write is flushed to disk
-// under the store's write lock, so this is the disk's sync rate more than anything kvs does.
+// BenchmarkPutDurable is the same write with the append log on. One writer has nobody to share a
+// flush with, so this is the disk's sync rate more than anything kvs does.
 func BenchmarkPutDurable(b *testing.B) {
 	benchPut(b, openTestStore(b, b.TempDir()))
+}
+
+// BenchmarkPutDurableParallel has 50 writers, who share flushes.
+func BenchmarkPutDurableParallel(b *testing.B) {
+	store := openTestStore(b, b.TempDir())
+	b.SetParallelism(max(1, 50/runtime.GOMAXPROCS(0)))
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for i := 0; pb.Next(); i++ {
+			if err := store.Put(benchKey(i), benchValue); err != nil {
+				b.Errorf("Put(%q) error = %v", benchKey(i), err)
+
+				return
+			}
+		}
+	})
 }
 
 func benchPut(b *testing.B, store *Store) {
