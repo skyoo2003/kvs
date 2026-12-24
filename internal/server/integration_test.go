@@ -100,6 +100,9 @@ func TestRunClosesHTTPListenerWhenGRPCListenFails(t *testing.T) {
 		_ = grpcListener.Close()
 	}()
 
+	if httpAddr == grpcListener.Addr().String() {
+		t.Log("both listeners were given the same port")
+	}
 	err = Run(context.Background(), Config{HTTPAddr: httpAddr, GRPCAddr: grpcListener.Addr().String()}, kvs.NewStore())
 	if err == nil {
 		t.Fatal("Run() error = nil, want listen grpc error")
