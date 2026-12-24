@@ -65,12 +65,6 @@ jobs:
       uses: actions/setup-go@v7
       with:
         go-version-file: go.mod
-    - name: Repeat the port test (temporary)
-      run: |
-        go test ./internal/server -run TestRunClosesHTTPListenerWhenGRPCListenFails -count=150000 > out.log 2>&1 || true
-        echo "failures: $(grep -c -- '--- FAIL' out.log || true) / 150000"
-        grep integration_test.go out.log | sed -E 's/:[0-9]{5}/:PORT/' | sort | uniq -c || true
-        rm out.log
     - name: Execute golangci-lint
       uses: golangci/golangci-lint-action@v9.3.0
       with:
