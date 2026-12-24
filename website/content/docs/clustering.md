@@ -195,7 +195,11 @@ changes its own layout.
 
 **`--node-id` is required when there is no RESP listener.** It defaults to `--resp-addr`, so
 `--resp-addr none` leaves nothing to borrow and `serve` refuses to start rather than join a
-cluster under a blank name.
+cluster under a blank name. It is required too when `--resp-addr` names no host, as `:6379` and
+`0.0.0.0:6379` do in a container: every node would borrow the same identity. A new node is refused
+at startup; one that already has Raft data under such an identity starts with a warning, because
+the identity cannot be changed afterwards. `KVS.JOIN` refuses an identity that is already in the
+cluster at another address.
 
 **`--raft-addr` has to be an address, not just a port.** The other nodes are given it to dial, so
 a bare `:7901` is refused at startup — `local bind address is not advertisable` — where

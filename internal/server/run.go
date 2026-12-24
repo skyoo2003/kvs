@@ -7,9 +7,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/skyoo2003/kvs/internal/cluster"
+	"github.com/skyoo2003/kvs/internal/datadir"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
 
@@ -118,6 +121,17 @@ func startCluster(ctx context.Context, cfg Config, store *kvs.Store) (*cluster.N
 	if cfg.NodeID == "" {
 		return nil, errors.New("a cluster needs --node-id when there is no --resp-addr to borrow")
 	}
+	if namesNoHost(cfg.NodeID) {
+		// The id is part of the Raft state, so a node that already has some cannot change it.
+		// Refusing that one would strand its data.
+		if _, err := os.Stat(filepath.Join(cfg.DataDir, datadir.RaftName)); err != nil {
+			return nil, fmt.Errorf("node id %q names no host, so other nodes would share it and clients "+
+				"could not be sent to it: set --node-id to the address clients reach this node on", cfg.NodeID)
+		}
+
+		log.Printf("kvs: node id %q names no host, so clients cannot be sent to this node; "+
+			"no other node may use the same id", cfg.NodeID)
+	}
 
 	node, err := cluster.Start(cluster.Config{
 		NodeID:   cfg.NodeID,
@@ -135,6 +149,18 @@ func startCluster(ctx context.Context, cfg Config, store *kvs.Store) (*cluster.N
 	}
 
 	return node, nil
+}
+
+// namesNoHost reports whether id is a listen address such as :6379 or 0.0.0.0:6379, which is the
+// same on every machine. An id that is not an address at all is a name, and names are fine.
+func namesNoHost(id string) bool {
+	host, _, err := net.SplitHostPort(id)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+
+	return host == "" || (ip != nil && ip.IsUnspecified())
 }
 
 // membership converts a possibly absent node into an interface that is genuinely nil when there
