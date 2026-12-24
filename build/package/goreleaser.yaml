@@ -81,11 +81,12 @@ homebrew_casks:
   # Nothing signs or notarizes these binaries, so Gatekeeper quarantines what the cask staged and
   # the first run dies on a dialog rather than an error. Stripping the attribute is what makes an
   # unsigned cask runnable; it is not an optional nicety.
+  # The backticks hand {{staged_path}} to Homebrew. GoReleaser would expand it as its own template.
   hooks:
     post:
-      install: |
-        if OS.mac?
-          system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/kvs"]
+      install_steps: |
+        on_macos do
+          run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ `{{staged_path}}` }}/kvs"]
         end
 
 dockers_v2:
