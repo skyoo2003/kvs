@@ -886,6 +886,8 @@ func TestLeaveStopsCountingADeadNode(t *testing.T) {
 // The first node has no --join in its command, so when it comes back without its disk it starts a cluster
 // of its own on the address the others know. Neither side may take the other for its own.
 func TestANodeThatLostItsDiskDoesNotSplitTheCluster(t *testing.T) {
+	t.Parallel()
+
 	nodes := startCluster(t, 3)
 	leader := waitForLeader(t, nodes)
 	leader.putMany(t, "real-", 20)
@@ -932,6 +934,9 @@ func TestANodeThatLostItsDiskDoesNotSplitTheCluster(t *testing.T) {
 	if err := os.RemoveAll(first.dir); err != nil {
 		t.Fatalf("RemoveAll() error = %v", err)
 	}
+	if err := taker.node.Leave(first.id); err != nil {
+		t.Fatalf("Leave() of the emptied node error = %v", err)
+	}
 	first.start(t, false)
 	if err := taker.node.Join(first.id, first.raftAddr, first.node.ClusterID()); err != nil {
 		t.Fatalf("Join() of the emptied node error = %v", err)
@@ -942,6 +947,8 @@ func TestANodeThatLostItsDiskDoesNotSplitTheCluster(t *testing.T) {
 
 // While the others are up, an emptied first node has written nothing of its own yet and is taken back.
 func TestANodeThatLostItsDiskIsTakenBackByARunningCluster(t *testing.T) {
+	t.Parallel()
+
 	nodes := startCluster(t, 3)
 	leader := waitForLeader(t, nodes)
 	if err := leader.store.Put("real", "x"); err != nil {

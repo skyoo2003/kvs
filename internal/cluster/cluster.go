@@ -221,7 +221,7 @@ func (n *Node) bootstrapIfAsked(
 	}
 
 	log.Printf("kvs: %s holds no cluster yet, so %s starts a new one. If it was in a cluster and lost its disk, "+
-		"stop it now and start it with --join", cfg.DataDir, cfg.NodeID)
+		"stop it now, remove it there with KVS.LEAVE and start it with --join", cfg.DataDir, cfg.NodeID)
 	future := n.raft.BootstrapCluster(raft.Configuration{Servers: []raft.Server{{
 		ID:      id,
 		Address: n.transport.LocalAddr(),
@@ -347,8 +347,8 @@ func (n *Node) admit(cluster string) error {
 
 	if n.warned.CompareAndSwap(false, true) {
 		log.Printf("kvs: %s is in cluster %s and refuses messages from cluster %s, which has a node at the same "+
-			"address or lost one there. If this node lost its disk, stop it, empty its data directory and start "+
-			"it with --join", n.id, own, cluster)
+			"address or lost one there. If this node lost its disk, stop it, empty its data directory, "+
+			"remove it from the other cluster with KVS.LEAVE and start it with --join", n.id, own, cluster)
 	}
 
 	return fmt.Errorf("%s is in cluster %s, not in %s", n.id, own, cluster)
