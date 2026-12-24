@@ -135,7 +135,11 @@ func respReadZSet(tx *kvs.ReadTx, key string) (*respZSet, error) {
 // A command that changed nothing must not call this: every store marks the key's watchers, so a
 // no-op such as re-adding a member the set already holds would abort an unrelated client's
 // transaction.
-func respStoreCollection(tx *kvs.Tx, key string, entry kvs.Entry, container interface{}, size int) {
+//
+// delta is what the command did to the container, or nil when only the whole of it will do.
+func respStoreCollection(
+	tx *kvs.Tx, key string, entry kvs.Entry, container interface{}, size int, delta *respDelta,
+) {
 	if size == 0 {
 		tx.Delete(key)
 
@@ -143,5 +147,5 @@ func respStoreCollection(tx *kvs.Tx, key string, entry kvs.Entry, container inte
 	}
 
 	entry.Value = container
-	tx.Set(key, entry)
+	tx.SetDelta(key, entry, delta.encode)
 }

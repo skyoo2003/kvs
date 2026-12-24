@@ -15,7 +15,13 @@ import (
 func openListStore(t *testing.T, dir string, floor int64) *Store {
 	t.Helper()
 
-	store, err := Open(dir, mutableCodec{})
+	return openCodecStore(t, dir, floor, mutableCodec{})
+}
+
+func openCodecStore(t *testing.T, dir string, floor int64, codec Codec) *Store {
+	t.Helper()
+
+	store, err := Open(dir, codec)
 	if err != nil {
 		t.Fatalf("Open() error = %v", err)
 	}
@@ -38,11 +44,19 @@ func waitForCompaction(store *Store) {
 // Compacting must be invisible: nothing acknowledged goes missing or happens twice, whether it was
 // written before the snapshot, while it was being copied, or as the files changed places.
 func TestCompactionWhileWritingLosesNothing(t *testing.T) {
+	for name, codec := range map[string]Codec{"values": mutableCodec{}, "deltas": deltaCodec{}} {
+		t.Run(name, func(t *testing.T) { compactWhileWriting(t, codec) })
+	}
+}
+
+func compactWhileWriting(t *testing.T, codec Codec) {
+	t.Helper()
+
 	dir := t.TempDir()
 	const floor = 8 << 10
-	store := openListStore(t, dir, floor)
+	store := openCodecStore(t, dir, floor, codec)
 
-	const writers, rounds, keep = 8, 60, 5
+	const writers, rounds = 8, 60
 	padding := strings.Repeat("x", 100)
 	var wg sync.WaitGroup
 	for writer := range writers {
@@ -55,11 +69,8 @@ func TestCompactionWhileWritingLosesNothing(t *testing.T) {
 						entry.Value = &[]string{}
 					}
 					list, _ := entry.Value.(*[]string)
-					*list = append(*list, strconv.Itoa(i)+padding)
-					if len(*list) > keep {
-						*list = slices.Delete(*list, 0, 1)
-					}
-					tx.Set(key, entry)
+					appendAndTrim(list, strconv.Itoa(i)+padding)
+					tx.SetDelta(key, entry, func() []byte { return []byte(strconv.Itoa(i) + padding) })
 
 					return nil
 				}); err != nil {
@@ -89,12 +100,12 @@ func TestCompactionWhileWritingLosesNothing(t *testing.T) {
 		t.Fatalf("Close() error = %v", err)
 	}
 
-	reopened := openListStore(t, dir, floor)
+	reopened := openCodecStore(t, dir, floor, codec)
 	if got := reopened.Revision(); got != rev {
 		t.Errorf("Revision() after a restart = %d, want %d", got, rev)
 	}
 	var want []string
-	for i := rounds - keep; i < rounds; i++ {
+	for i := rounds - keepItems; i < rounds; i++ {
 		want = append(want, strconv.Itoa(i)+padding)
 	}
 	for writer := range writers {
@@ -184,5 +195,34 @@ func TestCompactionTakesOverWhatIsBuffered(t *testing.T) {
 	}
 	if got := stored(t, openListStore(t, dir, compactFloor), "late"); !slices.Equal(got, []string{"b", "c"}) {
 		t.Errorf("late write after a restart = %v, want [b c]", got)
+	}
+}
+
+// A delta says nothing of a new expiry, so a change that comes with one has to be logged whole.
+func TestSetDeltaWithANewExpiryKeepsIt(t *testing.T) {
+	dir := t.TempDir()
+	store := openCodecStore(t, dir, 1<<20, deltaCodec{})
+	expiresAt := time.Now().Add(time.Hour).Truncate(time.Millisecond)
+	for _, expiry := range []time.Time{{}, expiresAt} {
+		if err := store.Write(func(tx *Tx) error {
+			tx.SetDelta("list", Entry{Value: &[]string{"a"}, ExpiresAt: expiry}, func() []byte { return []byte("a") })
+
+			return nil
+		}); err != nil {
+			t.Fatalf("Write() error = %v", err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	if err := openCodecStore(t, dir, 1<<20, deltaCodec{}).Read(func(tx *ReadTx) error {
+		if entry, _ := tx.Get("list"); !entry.ExpiresAt.Equal(expiresAt) {
+			t.Errorf("ExpiresAt after restart = %v, want %v", entry.ExpiresAt, expiresAt)
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatalf("Read() error = %v", err)
 	}
 }

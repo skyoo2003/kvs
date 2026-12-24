@@ -34,14 +34,17 @@ func (c *respConn) cmdPush(args [][]byte) error {
 			list = stored
 		}
 
+		var delta respDelta
 		if atHead {
 			list.pushFront(values)
+			delta.PushFront = values
 		} else {
 			list.pushBack(values)
+			delta.PushBack = values
 		}
 
 		length = list.len()
-		respStoreCollection(tx, string(args[1]), entry, list, length)
+		respStoreCollection(tx, string(args[1]), entry, list, length, &delta)
 
 		return nil
 	}); err != nil {
@@ -80,13 +83,16 @@ func (c *respConn) cmdPop(args [][]byte) error {
 			return err
 		}
 
+		var delta respDelta
 		if atHead {
 			popped = list.popFront(count)
+			delta.DropFront = len(popped)
 		} else {
 			popped = list.popBack(count)
+			delta.DropBack = len(popped)
 		}
 		if len(popped) > 0 {
-			respStoreCollection(tx, string(args[1]), entry, list, list.len())
+			respStoreCollection(tx, string(args[1]), entry, list, list.len(), &delta)
 		}
 
 		return nil
@@ -196,8 +202,8 @@ func (c *respConn) cmdLSet(args [][]byte) error {
 			return errRESPIndexRange
 		}
 		list.set(at, string(args[3]))
-		entry.Value = list
-		tx.Set(string(args[1]), entry)
+		delta := respDelta{Items: map[int]string{at: string(args[3])}}
+		respStoreCollection(tx, string(args[1]), entry, list, list.len(), &delta)
 
 		return nil
 	}); err != nil {
@@ -231,7 +237,7 @@ func (c *respConn) cmdLRem(args [][]byte) error {
 		removed = dropped
 		if dropped > 0 {
 			list.replace(kept)
-			respStoreCollection(tx, string(args[1]), entry, list, list.len())
+			respStoreCollection(tx, string(args[1]), entry, list, list.len(), nil)
 		}
 
 		return nil
@@ -260,11 +266,13 @@ func (c *respConn) cmdLTrim(args [][]byte) error {
 		}
 
 		trimmed := []string(nil)
+		var delta respDelta
 		if from, to, inRange := respRange(start, end, list.len()); inRange {
 			trimmed = list.slice(from, to)
+			delta.DropFront, delta.DropBack = from, list.len()-to
 		}
 		list.replace(trimmed)
-		respStoreCollection(tx, string(args[1]), entry, list, list.len())
+		respStoreCollection(tx, string(args[1]), entry, list, list.len(), &delta)
 
 		return nil
 	}); err != nil {

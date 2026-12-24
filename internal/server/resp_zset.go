@@ -68,7 +68,9 @@ func (o respZAddOptions) keeps(current, next float64) bool {
 
 // apply writes the parsed pairs into zset, reporting how many members were new and how many
 // existing scores it replaced.
-func (o respZAddOptions) apply(zset *respZSet, pairs [][]byte, scores []float64) (added, changed int64) {
+func (o respZAddOptions) apply(
+	zset *respZSet, pairs [][]byte, scores []float64,
+) (added, changed int64, delta respDelta) {
 	for i, score := range scores {
 		member := string(pairs[i*2+1])
 		current, present := zset.score(member)
@@ -85,9 +87,11 @@ func (o respZAddOptions) apply(zset *respZSet, pairs [][]byte, scores []float64)
 		}
 
 		zset.set(member, score)
+		delta.Add = append(delta.Add, member)
+		delta.Scores = append(delta.Scores, score)
 	}
 
-	return added, changed
+	return added, changed, delta
 }
 
 func (c *respConn) cmdZAdd(args [][]byte) error {
@@ -124,9 +128,10 @@ func (c *respConn) cmdZAdd(args [][]byte) error {
 			zset = stored
 		}
 
-		added, changed = opts.apply(zset, pairs, scores)
+		var delta respDelta
+		added, changed, delta = opts.apply(zset, pairs, scores)
 		if added+changed > 0 {
-			respStoreCollection(tx, string(args[1]), entry, zset, zset.len())
+			respStoreCollection(tx, string(args[1]), entry, zset, zset.len(), &delta)
 		}
 
 		return nil
@@ -155,13 +160,15 @@ func (c *respConn) cmdZRem(args [][]byte) error {
 			return err
 		}
 
+		var delta respDelta
 		for _, member := range args[2:] {
 			if zset.remove(string(member)) {
+				delta.Remove = append(delta.Remove, string(member))
 				removed++
 			}
 		}
 		if removed > 0 {
-			respStoreCollection(tx, string(args[1]), entry, zset, zset.len())
+			respStoreCollection(tx, string(args[1]), entry, zset, zset.len(), &delta)
 		}
 
 		return nil
@@ -273,7 +280,8 @@ func (c *respConn) cmdZIncrBy(args [][]byte) error {
 			return errRESPNaNResult
 		}
 		zset.set(string(args[3]), result)
-		respStoreCollection(tx, string(args[1]), entry, zset, zset.len())
+		delta := respDelta{Add: []string{string(args[3])}, Scores: []float64{result}}
+		respStoreCollection(tx, string(args[1]), entry, zset, zset.len(), &delta)
 
 		return nil
 	}); err != nil {

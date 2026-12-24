@@ -23,7 +23,7 @@ func TestEnsureStampsANewDirectory(t *testing.T) {
 		t.Fatalf("read format: %v", err)
 	}
 
-	if got, want := strings.TrimSpace(string(raw)), "2"; got != want {
+	if got, want := strings.TrimSpace(string(raw)), "3"; got != want {
 		t.Errorf("format = %q, want %q", got, want)
 	}
 
@@ -63,7 +63,7 @@ func TestEnsureUpgradesAnOlderFormat(t *testing.T) {
 		t.Fatalf("read format: %v", err)
 	}
 
-	if got, want := strings.TrimSpace(string(raw)), "2"; got != want {
+	if got, want := strings.TrimSpace(string(raw)), "3"; got != want {
 		t.Errorf("format = %q, want %q", got, want)
 	}
 }
@@ -175,9 +175,9 @@ func TestEnsureRefusesADirectoryItCannotRead(t *testing.T) {
 			name: "a later format",
 			arrange: func(t *testing.T, dir string) {
 				t.Helper()
-				writeFormat(t, dir, "3")
+				writeFormat(t, dir, "4")
 			},
-			wants: []string{"format 3", "format 2"},
+			wants: []string{"format 4", "format 3"},
 		},
 		{
 			name: "an earlier format",
@@ -185,7 +185,7 @@ func TestEnsureRefusesADirectoryItCannotRead(t *testing.T) {
 				t.Helper()
 				writeFormat(t, dir, "0")
 			},
-			wants: []string{"format 0", "format 2"},
+			wants: []string{"format 0", "format 3"},
 		},
 		{
 			name: "something that is not a version",
@@ -221,7 +221,7 @@ func TestEnsureRefusesADirectoryItCannotRead(t *testing.T) {
 				t.Helper()
 				writeFile(t, filepath.Join(dir, datadir.LogName), "")
 			},
-			wants: []string{"no format file", "format 2"},
+			wants: []string{"no format file", "format 3"},
 		},
 		{
 			name: "a raft directory written before versioning",
@@ -232,7 +232,7 @@ func TestEnsureRefusesADirectoryItCannotRead(t *testing.T) {
 					t.Fatalf("create raft dir: %v", err)
 				}
 			},
-			wants: []string{"no format file", "format 2"},
+			wants: []string{"no format file", "format 3"},
 		},
 	}
 

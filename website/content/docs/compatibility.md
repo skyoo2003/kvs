@@ -65,9 +65,10 @@ without the change showing up in review.
 
 ## What v1 does not cover
 
-**Cluster plumbing on `Store`.** `SetReplicator`, `ReplaceWith`, `ApplyReplicated`, `Freeze`,
-and `SpeculateBatch` with its `Speculation` are exported so `internal/cluster` can reach them across the package boundary, not for callers
-importing this package. They may change or disappear in a minor release.
+**Plumbing on `Store` and `Tx`.** `SetReplicator`, `ReplaceWith`, `ApplyReplicated`, `Freeze`,
+and `SpeculateBatch` with its `Speculation` are exported so `internal/cluster` can reach them
+across the package boundary, and `SetDelta` with `DeltaCodec` so `internal/server` can. They
+are not for callers importing this package, and may change or disappear in a minor release.
 
 **The RESP codec.** It is private under `internal/resp` because it exists so the server can
 speak RESP2, not as a RESP library for other programs. The protocol kvs answers on the wire is

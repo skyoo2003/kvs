@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/skyoo2003/kvs/internal/datadir"
 )
@@ -75,6 +76,10 @@ type Store struct {
 	// removed is the newest revision that took a key away. A read that finds nothing cannot tell which
 	// write it has to thank for that, so it answers for this one.
 	removed int64
+	// unlogged holds the keys whose last change never became a record, because something in its
+	// transaction could not be encoded. The log is behind on them, so a delta would build on the wrong
+	// value there.
+	unlogged map[string]struct{}
 	// snapshots counts the Freezes whose entries are still being read outside the lock, and thawed
 	// holds the keys whose value has been copied since the newest of them. While there is one, a write
 	// transaction may only be handed a thawed value, because a caller may change it in place.
@@ -363,6 +368,8 @@ func (s *Store) commit(tx *Tx) error {
 
 	lines, err := s.encodeFrame(tx.pending)
 	if err != nil {
+		s.markUnlogged(tx.pending)
+
 		return err
 	}
 
@@ -370,7 +377,23 @@ func (s *Store) commit(tx *Tx) error {
 		s.lg.enqueue(tx.rev, lines)
 	}
 
+	// A key only gets here from unlogged with a record that does not build on an earlier one.
+	if len(s.unlogged) > 0 {
+		for i := range tx.pending {
+			delete(s.unlogged, tx.pending[i].Key)
+		}
+	}
+
 	return nil
+}
+
+func (s *Store) markUnlogged(pending []record) {
+	if s.unlogged == nil && len(pending) > 0 {
+		s.unlogged = make(map[string]struct{})
+	}
+	for i := range pending {
+		s.unlogged[pending[i].Key] = struct{}{}
+	}
 }
 
 // Read runs fn while the store is locked for reading. Several readers run at once, so fn
@@ -584,7 +607,16 @@ func (s *Store) writeLocked(fn func(tx *Tx) error) error {
 // is how a clustered node numbers a write with the Raft entry that carried it.
 func (s *Store) writeAt(rev int64, fn func(tx *Tx) error) error {
 	tx := &Tx{ReadTx: ReadTx{store: s, now: time.Now()}, rev: rev}
+
+	returned := false
+	defer func() {
+		if !returned {
+			// fn panicked. What it changed stays in memory, and nothing below ran to log it.
+			s.markUnlogged(tx.pending)
+		}
+	}()
 	err := fn(tx)
+	returned = true
 	tx.reapExpired()
 
 	if commitErr := s.commit(tx); commitErr != nil && err == nil {
@@ -780,6 +812,9 @@ type Tx struct {
 	// pending collects what the transaction changed, for the log to take at commit. It stays
 	// empty on a store with no log, so an in-memory store pays nothing for it.
 	pending []record
+	// whole says where in pending a key's latest full value is, for a delta to be folded into. That
+	// value is only encoded at commit, by when it may hold the change a delta would repeat.
+	whole map[string]int
 	// speculative marks a transaction that is being run only to find out what it would change.
 	// It is put back afterwards, so it hands out copies rather than the stored values and it
 	// tells no watcher anything.
@@ -880,43 +915,105 @@ func (tx *Tx) Get(key string) (Entry, bool) {
 // Set stores entry under key, replacing whatever was there. The key keeps its CreateRevision
 // when it already held a live value, and takes the transaction's revision otherwise.
 func (tx *Tx) Set(key string, entry Entry) {
-	entry.CreateRevision = tx.rev
-	if old, ok := tx.store.data[key]; ok && !tx.expired(old) {
-		entry.CreateRevision = old.CreateRevision
-	}
-	entry.ModRevision = tx.rev
-
+	tx.stamp(key, &entry)
 	tx.put(key, entry)
+}
+
+// stamp fills in the revisions of an entry about to be stored under key, and reports whether it
+// replaces a live one that has the same expiry.
+func (tx *Tx) stamp(key string, entry *Entry) (sameExpiry bool) {
+	entry.CreateRevision, entry.ModRevision = tx.rev, tx.rev
+	old, ok := tx.store.data[key]
+	if !ok || tx.expired(old) {
+		return false
+	}
+	entry.CreateRevision = old.CreateRevision
+
+	return old.ExpiresAt.Equal(entry.ExpiresAt)
+}
+
+// SetDelta is Set for a value that differs from the stored one by what delta describes, which is what
+// goes into the log in place of the value where that is possible. delta is called at most once, before
+// SetDelta returns, and gives nil for a change it cannot describe. It needs a DeltaCodec.
+//
+// A cluster is still sent whole values. A node from before deltas would skip one without a word and go
+// on without the change, so they have to wait until no such node can be left in a cluster that is
+// being upgraded one node at a time. Every node already applies the ones it is sent.
+//
+// Exported for internal/server to reach across the package boundary, and outside the v1
+// compatibility promise: see website/content/docs/compatibility.md.
+func (tx *Tx) SetDelta(key string, entry Entry, delta func() []byte) {
+	sameExpiry := tx.stamp(key, &entry)
+	if !sameExpiry || tx.speculative || !tx.store.recording() || !tx.store.logsDeltas(key) {
+		tx.put(key, entry)
+
+		return
+	}
+
+	if at, ok := tx.whole[key]; ok {
+		tx.store.store(key, entry)
+		tx.signalChange(key)
+		tx.pending[at].value = entry.Value
+
+		return
+	}
+
+	change := delta()
+	if change == nil {
+		tx.put(key, entry)
+
+		return
+	}
+
+	tx.store.store(key, entry)
+	tx.signalChange(key)
+	tx.record(&record{Op: opDelta, Key: key, Value: change, ExpiresAt: entry.ExpiresAt, Rev: entry.ModRevision})
+}
+
+// logsDeltas reports whether a delta to key would replay to the value in memory.
+func (s *Store) logsDeltas(key string) bool {
+	if _, ok := s.codec.(DeltaCodec); !ok {
+		return false
+	}
+	if _, behind := s.unlogged[key]; behind {
+		return false
+	}
+
+	// JSON replaces bytes that are not UTF-8, so two such keys can share one name in the log.
+	return utf8.ValidString(key)
 }
 
 // put stores entry exactly as given, revisions included, which is what a replay that has them
 // written down needs.
 func (tx *Tx) put(key string, entry Entry) {
-	if tx.store.data == nil {
-		tx.store.data = make(map[string]Entry)
-	}
-
 	tx.captureUndo(key)
-
-	if _, existed := tx.store.data[key]; !existed {
-		tx.store.sorted = nil
-	}
-
-	tx.store.data[key] = entry
-	if entry.ExpiresAt.IsZero() {
-		delete(tx.store.expires, key)
-	} else {
-		if tx.store.expires == nil {
-			tx.store.expires = make(map[string]struct{})
-		}
-		tx.store.expires[key] = struct{}{}
-	}
-
+	tx.store.store(key, entry)
 	tx.signalChange(key)
 	tx.record(&record{
 		Op: opSet, Key: key, value: entry.Value, ExpiresAt: entry.ExpiresAt,
 		Rev: entry.ModRevision, CreateRev: entry.CreateRevision,
 	})
+}
+
+// store puts entry into the keyspace and keeps the indexes in step with it.
+func (s *Store) store(key string, entry Entry) {
+	if s.data == nil {
+		s.data = make(map[string]Entry)
+	}
+
+	if _, existed := s.data[key]; !existed {
+		s.sorted = nil
+	}
+
+	s.data[key] = entry
+	if entry.ExpiresAt.IsZero() {
+		delete(s.expires, key)
+	} else {
+		if s.expires == nil {
+			s.expires = make(map[string]struct{})
+		}
+		s.expires[key] = struct{}{}
+	}
 }
 
 // Delete removes key and reports whether it was there to begin with.
@@ -974,6 +1071,18 @@ func (tx *Tx) record(rec *record) {
 		return
 	}
 
+	switch rec.Op {
+	case opSet:
+		if tx.whole == nil {
+			tx.whole = make(map[string]int)
+		}
+		tx.whole[rec.Key] = len(tx.pending)
+	case opDel:
+		delete(tx.whole, rec.Key)
+	case opFlush:
+		clear(tx.whole)
+	}
+
 	tx.pending = append(tx.pending, *rec)
 }
 
@@ -1018,10 +1127,46 @@ func (tx *Tx) restore(rec *record) error {
 		entry.CreateRevision, entry.ModRevision = rec.CreateRev, rec.Rev
 		tx.put(rec.Key, entry)
 		tx.raise(rec.Rev)
+	case opDelta:
+		return tx.restoreDelta(rec)
 	default:
 		// Refusing to start beats starting with part of the keyspace missing.
 		return fmt.Errorf("unknown log operation %q", rec.Op)
 	}
+
+	return nil
+}
+
+func (tx *Tx) restoreDelta(rec *record) error {
+	entry, ok := tx.store.data[rec.Key]
+	if !ok {
+		if rec.ExpiresAt.IsZero() {
+			return fmt.Errorf("change to %q, which is not there", rec.Key)
+		}
+
+		// The value it changes was dropped for having expired, and it had the same expiry.
+		tx.raise(rec.Rev)
+
+		return nil
+	}
+
+	codec, ok := tx.store.codec.(DeltaCodec)
+	if !ok {
+		return fmt.Errorf("change to %q: %w", rec.Key, ErrUnsupportedValue)
+	}
+
+	entry = tx.store.ownValue(rec.Key, entry)
+	value, err := codec.ApplyDelta(entry.Value, rec.Value)
+	if err != nil {
+		return fmt.Errorf("change to %q: %w", rec.Key, err)
+	}
+
+	entry.Value, entry.ModRevision = value, tx.rev
+	if rec.Rev != 0 {
+		entry.ModRevision = rec.Rev
+	}
+	tx.put(rec.Key, entry)
+	tx.raise(rec.Rev)
 
 	return nil
 }

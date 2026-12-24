@@ -37,14 +37,16 @@ func (c *respConn) cmdHSet(args [][]byte) error {
 			return err
 		}
 
+		delta := respDelta{Add: make([]string, 0, len(fields))}
 		for i := 0; i < len(fields); i += 2 {
 			field := string(fields[i])
 			if _, exists := hash[field]; !exists {
 				added++
 			}
 			hash[field] = string(fields[i+1])
+			delta.Add = append(delta.Add, field, hash[field])
 		}
-		respStoreCollection(tx, string(args[1]), entry, hash, len(hash))
+		respStoreCollection(tx, string(args[1]), entry, hash, len(hash), &delta)
 
 		return nil
 	}); err != nil {
@@ -67,7 +69,8 @@ func (c *respConn) cmdHSetNX(args [][]byte) error {
 		}
 
 		hash[string(args[2])] = string(args[3])
-		respStoreCollection(tx, string(args[1]), entry, hash, len(hash))
+		delta := respDelta{Add: []string{string(args[2]), hash[string(args[2])]}}
+		respStoreCollection(tx, string(args[1]), entry, hash, len(hash), &delta)
 		added = true
 
 		return nil
@@ -139,14 +142,16 @@ func (c *respConn) cmdHDel(args [][]byte) error {
 			return err
 		}
 
+		var delta respDelta
 		for _, field := range args[2:] {
 			if _, exists := hash[string(field)]; exists {
 				delete(hash, string(field))
+				delta.Remove = append(delta.Remove, string(field))
 				removed++
 			}
 		}
 		if removed > 0 {
-			respStoreCollection(tx, string(args[1]), entry, hash, len(hash))
+			respStoreCollection(tx, string(args[1]), entry, hash, len(hash), &delta)
 		}
 
 		return nil
@@ -250,7 +255,8 @@ func (c *respConn) cmdHIncrBy(args [][]byte) error {
 
 		result = current + delta
 		hash[string(args[2])] = strconv.FormatInt(result, 10)
-		respStoreCollection(tx, string(args[1]), entry, hash, len(hash))
+		delta := respDelta{Add: []string{string(args[2]), hash[string(args[2])]}}
+		respStoreCollection(tx, string(args[1]), entry, hash, len(hash), &delta)
 
 		return nil
 	}); err != nil {
@@ -282,7 +288,8 @@ func (c *respConn) cmdHIncrByFloat(args [][]byte) error {
 
 		result = respFormatFloat(current + delta)
 		hash[string(args[2])] = result
-		respStoreCollection(tx, string(args[1]), entry, hash, len(hash))
+		delta := respDelta{Add: []string{string(args[2]), hash[string(args[2])]}}
+		respStoreCollection(tx, string(args[1]), entry, hash, len(hash), &delta)
 
 		return nil
 	}); err != nil {

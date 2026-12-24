@@ -33,6 +33,18 @@ type Codec interface {
 	Clone(value interface{}) interface{}
 }
 
+// DeltaCodec is a Codec that can also replay a change to a value, which lets Tx.SetDelta log the change
+// instead of the whole value.
+//
+// Exported for internal/server to reach across the package boundary, and outside the v1
+// compatibility promise: see website/content/docs/compatibility.md.
+type DeltaCodec interface {
+	Codec
+	// ApplyDelta makes the change delta describes to value, in place if it likes, and returns the
+	// result. It has to come out as what was stored with that delta.
+	ApplyDelta(value interface{}, delta []byte) (interface{}, error)
+}
+
 // StringCodec persists string values.
 type StringCodec struct{}
 
@@ -57,7 +69,10 @@ func (StringCodec) Clone(value interface{}) interface{} {
 // The operations a record can carry. Between them they cover every change a transaction can
 // make to the keyspace.
 const (
-	opSet   = "set"
+	opSet = "set"
+	// opDelta changes the value the records before it left under the key. Its Value is for
+	// DeltaCodec.ApplyDelta, and its ExpiresAt is the one the key already had.
+	opDelta = "delta"
 	opDel   = "del"
 	opFlush = "flush"
 	// opRev heads a snapshot and every rewrite of the log. The rewrite drops deleted keys, and the
@@ -91,8 +106,9 @@ var errClosing = errors.New("the log is closing")
 // it, rather than vanishing between here and the next startup.
 //
 // Rev is the revision the record was written at: a set carries the key's ModRevision, with its
-// CreateRevision in CreateRev, a del or a flush the revision of its transaction, and a rev
-// record the store's own. Zero marks a record written before kvs kept revisions.
+// CreateRevision in CreateRev, a delta the key's new ModRevision, a del or a flush the revision of
+// its transaction, and a rev record the store's own. Zero marks a record written before kvs kept
+// revisions.
 type record struct {
 	Op        string    `json:"op"`
 	Key       string    `json:"key,omitempty"`
