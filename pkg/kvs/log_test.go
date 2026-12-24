@@ -131,6 +131,32 @@ func TestStoreDropsExpiredEntriesOnRestart(t *testing.T) {
 	}
 }
 
+// An expiry set on a key that was already there is a second record for it. Skipping that one because it
+// has run out must not bring back the value from before it had an expiry.
+func TestReplayOfARunOutExpiryDoesNotReviveTheKey(t *testing.T) {
+	dir := t.TempDir()
+	store := openTestStore(t, dir)
+	for _, expiresAt := range []time.Time{{}, time.Now().Add(-time.Second)} {
+		if err := store.Write(func(tx *Tx) error {
+			tx.Set("brief", Entry{Value: "x", ExpiresAt: expiresAt})
+
+			return nil
+		}); err != nil {
+			t.Fatalf("Write() error = %v", err)
+		}
+	}
+	rev := store.Revision()
+	_ = store.Close()
+
+	reopened := openTestStore(t, dir)
+	if got, err := reopened.Get("brief"); !errors.Is(err, ErrKeyNotFound) {
+		t.Errorf("Get() after restart = %v, %v, want %v", got, err, ErrKeyNotFound)
+	}
+	if got := reopened.Revision(); got != rev {
+		t.Errorf("Revision() after restart = %d, want %d", got, rev)
+	}
+}
+
 // A crash part-way through an append leaves a record that stops mid-object. Everything written
 // before it is still sound and has to come back.
 func TestStoreToleratesTruncatedTail(t *testing.T) {
