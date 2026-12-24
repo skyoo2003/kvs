@@ -234,3 +234,22 @@ func TestHTTPHandlerPutNeedsAValue(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPHandlerLimitsTheBody(t *testing.T) {
+	store := kvs.NewStore()
+	handler := NewHTTPHandler(store)
+	envelope := len(`{"value":""}`)
+
+	for _, tt := range []struct{ size, want int }{
+		{httpMaxBody, http.StatusNoContent},
+		{httpMaxBody + 1, http.StatusRequestEntityTooLarge},
+	} {
+		body := `{"value":"` + strings.Repeat("x", tt.size-envelope) + `"}`
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, newTestRequest(t, http.MethodPut, "/v1/keys/big", strings.NewReader(body)))
+
+		if res.Code != tt.want {
+			t.Errorf("PUT of %d bytes status = %d, want %d", tt.size, res.Code, tt.want)
+		}
+	}
+}

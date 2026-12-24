@@ -16,6 +16,9 @@ import (
 // refuse the read instead of answering with altered bytes.
 const errNotUTF8 = "stored value is not valid UTF-8: read it over the Redis API"
 
+// httpMaxBody caps a PUT body, which is held in memory whole.
+const httpMaxBody = 64 << 20
+
 type httpHandler struct {
 	store *kvs.Store
 }
@@ -110,8 +113,14 @@ func (h *httpHandler) handlePut(w http.ResponseWriter, r *http.Request, key stri
 	defer func() {
 		_ = r.Body.Close()
 	}()
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, httpMaxBody))
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, "request body is larger than 64 MiB")
+			return
+		}
+
 		writeJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
