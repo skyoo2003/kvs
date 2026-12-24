@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -172,5 +173,36 @@ func TestHTTPHandlerRejectsInvalidBody(t *testing.T) {
 
 	if res.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", res.Code, http.StatusBadRequest)
+	}
+}
+
+func TestHTTPHandlerRefusesWhatJSONCannotCarry(t *testing.T) {
+	store := kvs.NewStore()
+	if err := store.Put("binary", "\xff\xfe"); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+	handler := NewHTTPHandler(store)
+
+	for _, tt := range []struct {
+		name, method, target, body string
+		want                       int
+	}{
+		{"binary value read", http.MethodGet, "/v1/keys/binary", "", http.StatusInternalServerError},
+		{"binary value written", http.MethodPut, "/v1/keys/new", "{\"value\":\"\xff\xfe\"}", http.StatusBadRequest},
+		{"binary key", http.MethodPut, "/v1/keys/%ff", `{"value":"v"}`, http.StatusBadRequest},
+		{"text beyond ASCII", http.MethodPut, "/v1/keys/%ED%82%A4", `{"value":"값"}`, http.StatusNoContent},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, newTestRequest(t, tt.method, tt.target, strings.NewReader(tt.body)))
+
+			if res.Code != tt.want {
+				t.Fatalf("status = %d, want %d: %s", res.Code, tt.want, res.Body)
+			}
+		})
+	}
+
+	if _, err := store.Get("new"); !errors.Is(err, kvs.ErrKeyNotFound) {
+		t.Errorf("Get() error = %v, want the refused write to store nothing", err)
 	}
 }
