@@ -55,6 +55,11 @@ func compactWhileWriting(t *testing.T, codec Codec) {
 	dir := t.TempDir()
 	const floor = 8 << 10
 	store := openCodecStore(t, dir, floor, codec)
+	// A second name for the first log, so that no later file can be mistaken for it.
+	first := filepath.Join(t.TempDir(), "first")
+	if err := os.Link(filepath.Join(dir, logName), first); err != nil {
+		t.Fatalf("Link() error = %v", err)
+	}
 
 	const writers, rounds = 8, 60
 	padding := strings.Repeat("x", 100)
@@ -82,14 +87,10 @@ func compactWhileWriting(t *testing.T, codec Codec) {
 	wg.Wait()
 	waitForCompaction(store)
 
-	// Every write logs a list of up to five items, so without compaction this is far past a megabyte
-	// of base64, and with it a small multiple of what is alive.
-	info, err := os.Stat(filepath.Join(dir, logName))
-	if err != nil {
-		t.Fatalf("Stat() error = %v", err)
-	}
-	if limit := int64(100 << 10); info.Size() > limit {
-		t.Errorf("log is %d bytes after compacting, want at most %d", info.Size(), limit)
+	// How small the log is by now depends on how much was written while it was being copied, so only
+	// that it was replaced is certain.
+	if os.SameFile(statFile(t, first), statFile(t, filepath.Join(dir, logName))) {
+		t.Error("the log was not compacted while writing")
 	}
 
 	rev := store.Revision()
@@ -113,6 +114,33 @@ func compactWhileWriting(t *testing.T, codec Codec) {
 			t.Errorf("list %d after a restart = %.40v, want %.40v", writer, got, want)
 		}
 	}
+}
+
+func TestCompactionKeepsTheLogSmall(t *testing.T) {
+	dir := t.TempDir()
+	const floor = 1 << 10
+	store := openListStore(t, dir, floor)
+	for range 100 {
+		if err := store.Put("list", &[]string{"a", "b"}); err != nil {
+			t.Fatalf("Put() error = %v", err)
+		}
+		waitForCompaction(store)
+	}
+	// Compacting is due at the floor, and one record is far smaller than that.
+	if size := statFile(t, filepath.Join(dir, logName)).Size(); size > floor {
+		t.Errorf("log is %d bytes, want at most %d", size, floor)
+	}
+}
+
+func statFile(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat() error = %v", err)
+	}
+
+	return info
 }
 
 // A compaction that cannot finish leaves the old log in charge, and is not tried again at every write.
