@@ -1,5 +1,0 @@
-kind: Changed
-body: With "--data-dir", concurrent writes share a disk flush, so 50 clients get about 20 times as many writes done, and reads no longer wait behind them.
-time: 2026-12-24T16:15:02.000000+09:00
-custom:
-  Issue: "299"

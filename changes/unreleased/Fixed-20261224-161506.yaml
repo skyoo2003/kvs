@@ -1,5 +1,0 @@
-kind: Fixed
-body: With "--data-dir", a key that was given an expiry and ran out no longer comes back after a restart without one.
-time: 2026-12-24T16:15:06.000000+09:00
-custom:
-  Issue: "303"

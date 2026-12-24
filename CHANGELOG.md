@@ -1,3 +1,23 @@
+## [v1.2.0](https://github.com/skyoo2003/kvs/releases/tag/v1.2.0) - 2026-12-24
+### Added
+* `KVS.LEAVE <node-id>` removes a cluster member, so a node that is not coming back stops counting towards the majority. ([#292](https://github.com/skyoo2003/kvs/issues/292))
+* The append log is compacted while kvs runs, once it reaches 64 MiB and has doubled since the last time, instead of only at startup. ([#302](https://github.com/skyoo2003/kvs/issues/302))
+### Changed
+* An HTTP `PUT` body over 64 MiB answers 413 instead of being read into memory; larger values can still be written over the Redis API. ([#296](https://github.com/skyoo2003/kvs/issues/296))
+* Redis commands with short arguments allocate far less memory, about 0.8 KB instead of 5.6 KB for a small `SET`. ([#297](https://github.com/skyoo2003/kvs/issues/297))
+* On a cluster leader, `SCAN` and `KEYS` no longer sort the whole keyspace again after every overwrite. ([#298](https://github.com/skyoo2003/kvs/issues/298))
+* With `--data-dir`, concurrent writes share a disk flush, so 50 clients get about 20 times as many writes done, and reads no longer wait behind them. ([#299](https://github.com/skyoo2003/kvs/issues/299))
+* A cluster agrees on up to 64 concurrent writes at a time, about 10 times as many writes a second with 50 clients. ([#300](https://github.com/skyoo2003/kvs/issues/300))
+* A cluster node taking a snapshot holds up reads and writes for a fraction of the time, about 0.1 seconds instead of 2 with a million keys. ([#301](https://github.com/skyoo2003/kvs/issues/301))
+* With `--data-dir`, changing a list, hash, set or sorted set logs the change instead of all of it. The data directory becomes format 3, which older versions refuse to open. ([#304](https://github.com/skyoo2003/kvs/issues/304))
+### Fixed
+* A new cluster node whose id names no host, such as `:6379`, is refused at startup, and `KVS.JOIN` refuses an id already in use at another address. ([#291](https://github.com/skyoo2003/kvs/issues/291))
+* HTTP refuses keys and values that are not valid UTF-8 instead of replacing their bytes, and gRPC names the reason when it cannot return one. ([#293](https://github.com/skyoo2003/kvs/issues/293))
+* kvs exits within about 5 seconds of being told to stop, even while a client holds a gRPC stream such as a health `Watch` open. ([#294](https://github.com/skyoo2003/kvs/issues/294))
+* An HTTP `PUT` without a `value` answers 400 instead of overwriting the key with an empty string. ([#295](https://github.com/skyoo2003/kvs/issues/295))
+* With `--data-dir`, a key that was given an expiry and ran out no longer comes back after a restart without one. ([#303](https://github.com/skyoo2003/kvs/issues/303))
+* `INCRBYFLOAT` and `HINCRBYFLOAT` refuse a result that is infinite or not a number instead of storing it, and infinite scores read `inf` as in Redis. ([#306](https://github.com/skyoo2003/kvs/issues/306))
+* Keys, values and members that are not valid UTF-8, and infinite sorted set scores, survive a restart with `--data-dir` and are the same on every cluster node. ([#307](https://github.com/skyoo2003/kvs/issues/307))
 ## [v1.1.0](https://github.com/skyoo2003/kvs/releases/tag/v1.1.0) - 2026-12-24
 ### Added
 * `INFO` now reports `total_connections_received`, `total_commands_processed`, and `used_memory`, and `make bench` and `make memtier` measure the store, the RESP path, and a three-node cluster. ([#270](https://github.com/skyoo2003/kvs/issues/270))

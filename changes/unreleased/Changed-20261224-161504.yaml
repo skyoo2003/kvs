@@ -1,5 +1,0 @@
-kind: Changed
-body: A cluster node taking a snapshot holds up reads and writes for a fraction of the time, about 0.1 seconds instead of 2 with a million keys.
-time: 2026-12-24T16:15:04.000000+09:00
-custom:
-  Issue: "301"

@@ -1,5 +1,0 @@
-kind: Fixed
-body: An HTTP "PUT" without a "value" answers 400 instead of overwriting the key with an empty string.
-time: 2026-12-24T14:39:40.000000+09:00
-custom:
-  Issue: "295"

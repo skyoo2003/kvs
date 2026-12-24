@@ -1,5 +1,0 @@
-kind: Added
-body: The append log is compacted while kvs runs, once it reaches 64 MiB and has doubled since the last time, instead of only at startup.
-time: 2026-12-24T16:15:05.000000+09:00
-custom:
-  Issue: "302"

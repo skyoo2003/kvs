@@ -1,5 +1,0 @@
-kind: Fixed
-body: kvs exits within about 5 seconds of being told to stop, even while a client holds a gRPC stream such as a health "Watch" open.
-time: 2026-12-24T14:39:32.000000+09:00
-custom:
-  Issue: "294"
