@@ -109,9 +109,9 @@ instead.
 
 Measured by running v0.1.1 and this version side by side, not inferred from the diff.
 
-**The Go library is unchanged.** `NewStore`, `Get`, `Put`, `Delete`, and `ErrKeyNotFound` keep the
-signatures they had in v0.1.1 — the example in that release's README compiles and runs against v1
-untouched. Everything else on the package is new. [Compatibility](../compatibility/) is what
+**The Go library moves, and its signatures stay.** Since v1.1.0 the import path is
+`github.com/skyoo2003/kvs/pkg/kvs` instead of `github.com/skyoo2003/kvs`. `NewStore`, `Get`, `Put`,
+`Delete`, and `ErrKeyNotFound` keep the signatures they had in v0.1.1. Everything else on the package is new. [Compatibility](../compatibility/) is what
 promises to keep it that way.
 
 **The command line is unchanged.** `kvs serve --http-addr … --grpc-addr …`, `--config`, `version`,
@@ -142,7 +142,7 @@ Point v1 at a directory written in a format it does not know and it refuses to s
 rather than replaying bytes it does not understand:
 
 ```
-open data dir /var/lib/kvs: /var/lib/kvs is format 999 and this build understands format 1.
+open data dir /var/lib/kvs: /var/lib/kvs is format 999 and this build understands format 2.
 kvs does not convert between them: run the version that wrote it, or move the directory aside
 and load the data again.
 ```
