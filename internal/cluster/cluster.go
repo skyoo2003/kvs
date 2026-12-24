@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net"
 	"os"
 	"path/filepath"
@@ -562,12 +563,12 @@ func (f *fsm) Apply(entry *raft.Log) interface{} {
 }
 
 func (f *fsm) Snapshot() (raft.FSMSnapshot, error) {
-	lines, err := f.store.Snapshot()
+	records, release, err := f.store.Freeze()
 	if err != nil {
 		return nil, err
 	}
 
-	return &snapshot{lines: lines}, nil
+	return &snapshot{records: records, release: release}, nil
 }
 
 func (f *fsm) Restore(reader io.ReadCloser) error {
@@ -581,14 +582,15 @@ func (f *fsm) Restore(reader io.ReadCloser) error {
 	return f.store.ReplaceWith(lines)
 }
 
-// snapshot is the keyspace as it stood when Raft asked, already encoded. Holding the encoded
-// form rather than the store is what lets Persist run without holding up writes.
+// snapshot is the keyspace as it stood when Raft asked. Raft holds up writes until Snapshot returns
+// but not during Persist, so the encoding is left to Persist.
 type snapshot struct {
-	lines [][]byte
+	records iter.Seq2[[]byte, error]
+	release func()
 }
 
 func (s *snapshot) Persist(sink raft.SnapshotSink) error {
-	if err := json.NewEncoder(sink).Encode(s.lines); err != nil {
+	if err := writeSnapshot(sink, s.records); err != nil {
 		_ = sink.Cancel()
 
 		return fmt.Errorf("write snapshot: %w", err)
@@ -601,4 +603,34 @@ func (s *snapshot) Persist(sink raft.SnapshotSink) error {
 	return nil
 }
 
-func (s *snapshot) Release() {}
+// writeSnapshot writes the JSON array of byte strings that Restore reads, one record at a time so that
+// the whole of it is never in memory.
+func writeSnapshot(w io.Writer, records iter.Seq2[[]byte, error]) error {
+	separator := "["
+	for record, err := range records {
+		if err != nil {
+			return err
+		}
+
+		// Byte slices always encode.
+		element, _ := json.Marshal(record)
+		if _, err := io.WriteString(w, separator); err != nil {
+			return err
+		}
+		if _, err := w.Write(element); err != nil {
+			return err
+		}
+		separator = ","
+	}
+
+	if separator == "[" {
+		_, err := io.WriteString(w, "[]")
+
+		return err
+	}
+	_, err := io.WriteString(w, "]")
+
+	return err
+}
+
+func (s *snapshot) Release() { s.release() }

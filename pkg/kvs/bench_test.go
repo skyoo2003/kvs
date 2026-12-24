@@ -144,3 +144,26 @@ func BenchmarkSortedKeysAfterSpeculate(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkFreeze is how long a snapshot holds up writes, which is not how long it takes.
+func BenchmarkFreeze(b *testing.B) {
+	for _, keys := range []int{10_000, 100_000, 1_000_000} {
+		b.Run(strconv.Itoa(keys), func(b *testing.B) {
+			store := NewStore()
+			store.SetCodec(StringCodec{})
+			for i := range keys {
+				if err := store.Put("bench-"+strconv.Itoa(i), benchValue); err != nil {
+					b.Fatalf("Put() error = %v", err)
+				}
+			}
+
+			for b.Loop() {
+				_, release, err := store.Freeze()
+				if err != nil {
+					b.Fatalf("Freeze() error = %v", err)
+				}
+				release()
+			}
+		})
+	}
+}
