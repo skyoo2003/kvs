@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'A clustered node no longer overwrites acknowledged writes just after an election or a restart, and a write cut off by a lost leadership is reported as having an unknown outcome instead of being redirected.'
-time: 2026-12-24T04:08:48.000000+09:00
-custom:
-    Issue: "284"

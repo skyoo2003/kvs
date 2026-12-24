@@ -1,5 +1,0 @@
-kind: Fixed
-body: '`EXEC`, `EVAL`, and `EVALSHA` on a node that is not the leader now answer `MOVED` or `CLUSTERDOWN` instead of closing the connection.'
-time: 2026-12-24T04:20:44.000000+09:00
-custom:
-    Issue: "285"

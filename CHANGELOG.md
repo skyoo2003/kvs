@@ -1,3 +1,16 @@
+## [v1.1.0](https://github.com/skyoo2003/kvs/releases/tag/v1.1.0) - 2026-12-24
+### Added
+* `INFO` now reports `total_connections_received`, `total_commands_processed`, and `used_memory`, and `make bench` and `make memtier` measure the store, the RESP path, and a three-node cluster. ([#270](https://github.com/skyoo2003/kvs/issues/270))
+* Writes now carry a revision: `Store.Revision` and `Store.WriteRevision` report it, and every `Entry` records the revisions it was created and last changed at. Data directories move to format 2, and format 1 is upgraded in place. ([#272](https://github.com/skyoo2003/kvs/issues/272))
+### Changed
+* **Breaking for Go importers:** the library moves from `github.com/skyoo2003/kvs` to `github.com/skyoo2003/kvs/pkg/kvs`, and `pkg/resp` is now internal. Update your imports; the module retracts v1.0.0 and earlier. ([#266](https://github.com/skyoo2003/kvs/issues/266))
+* kvs is now licensed under Apache-2.0 instead of MIT, and archives and container images carry the license and notice files of every module linked into the binary. ([#267](https://github.com/skyoo2003/kvs/issues/267))
+### Fixed
+* A clustered node no longer overwrites acknowledged writes just after an election or a restart, and a write cut off by a lost leadership is reported as having an unknown outcome instead of being redirected. ([#284](https://github.com/skyoo2003/kvs/issues/284))
+* `EXEC`, `EVAL`, and `EVALSHA` on a node that is not the leader now answer `MOVED` or `CLUSTERDOWN` instead of closing the connection. ([#285](https://github.com/skyoo2003/kvs/issues/285))
+* A clustered write that stalls while the leadership moves to another node and back no longer overwrites writes acknowledged in between; it is refused and safe to send again. ([#287](https://github.com/skyoo2003/kvs/issues/287))
+### Documentation
+* A new performance page gives throughput and latency for the store, the RESP path, and a three-node cluster, with the commands that reproduce each number. ([#271](https://github.com/skyoo2003/kvs/issues/271))
 ## [v1.0.0](https://github.com/skyoo2003/kvs/releases/tag/v1.0.0) - 2026-08-12
 ### Added
 * A Redis/Valkey compatible RESP2 server on 127.0.0.1:6379, sharing one keyspace with the HTTP and gRPC APIs. It steps aside if the port is taken, holds at most 10000 connections, and bounds one transaction's queue at 64MiB ([#232](https://github.com/skyoo2003/kvs/issues/232))
