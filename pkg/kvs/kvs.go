@@ -585,6 +585,13 @@ func (tx *Tx) rollback() {
 	for i := len(tx.undoLog) - 1; i >= 0; i-- {
 		step := tx.undoLog[i]
 
+		// Putting a key back or taking one out changes the key set, so an order cached while
+		// speculating is not the order any more. Overwrites leave it alone, or every write in a
+		// cluster would cost the next SCAN a sort of the whole keyspace.
+		if _, exists := tx.store.data[step.key]; exists != step.existed {
+			tx.store.sorted = nil
+		}
+
 		if !step.existed {
 			delete(tx.store.data, step.key)
 			delete(tx.store.expires, step.key)
@@ -600,8 +607,6 @@ func (tx *Tx) rollback() {
 		}
 	}
 
-	// Dropping the cached order is always safe; rebuilding it costs one sort.
-	tx.store.sorted = nil
 	tx.undoLog = nil
 }
 

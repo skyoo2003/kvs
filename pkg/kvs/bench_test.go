@@ -100,3 +100,30 @@ func preload(b *testing.B, store *Store) {
 		}
 	}
 }
+
+// BenchmarkSortedKeysAfterSpeculate is what a SCAN page costs on a cluster leader taking
+// overwrites: each write is speculated and rolled back before it is applied.
+func BenchmarkSortedKeysAfterSpeculate(b *testing.B) {
+	store := NewStore()
+	store.SetCodec(StringCodec{})
+	for i := range 100_000 {
+		if err := store.Put("bench-"+strconv.Itoa(i), benchValue); err != nil {
+			b.Fatalf("Put() error = %v", err)
+		}
+	}
+
+	for b.Loop() {
+		if _, err := store.Speculate(func(tx *Tx) error {
+			tx.Set("bench-7", Entry{Value: benchValue})
+
+			return nil
+		}); err != nil {
+			b.Fatalf("Speculate() error = %v", err)
+		}
+		_ = store.Read(func(tx *ReadTx) error {
+			tx.SortedKeys()
+
+			return nil
+		})
+	}
+}
