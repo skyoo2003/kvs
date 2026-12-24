@@ -1,5 +1,0 @@
-kind: Changed
-body: A cluster agrees on up to 64 concurrent writes at a time, about 10 times as many writes a second with 50 clients.
-time: 2026-12-24T16:15:03.000000+09:00
-custom:
-  Issue: "300"

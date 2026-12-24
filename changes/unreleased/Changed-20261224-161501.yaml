@@ -1,5 +1,0 @@
-kind: Changed
-body: On a cluster leader, "SCAN" and "KEYS" no longer sort the whole keyspace again after every overwrite.
-time: 2026-12-24T16:15:01.000000+09:00
-custom:
-  Issue: "298"

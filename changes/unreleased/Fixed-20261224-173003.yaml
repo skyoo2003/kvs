@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'Keys, values and members that are not valid UTF-8, and infinite sorted set scores, survive a restart with "--data-dir" and are the same on every cluster node.'
-time: 2026-12-24T17:30:03.000000+09:00
-custom:
-  Issue: "307"

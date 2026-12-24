@@ -1,5 +1,0 @@
-kind: Fixed
-body: HTTP refuses keys and values that are not valid UTF-8 instead of replacing their bytes, and gRPC names the reason when it cannot return one.
-time: 2026-12-24T14:38:00.000000+09:00
-custom:
-  Issue: "293"
