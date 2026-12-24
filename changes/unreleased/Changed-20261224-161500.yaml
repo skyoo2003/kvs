@@ -1,0 +1,5 @@
+kind: Changed
+body: Redis commands with short arguments allocate far less memory, about 0.8 KB instead of 5.6 KB for a small "SET".
+time: 2026-12-24T16:15:00.000000+09:00
+custom:
+  Issue: "297"
