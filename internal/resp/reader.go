@@ -131,13 +131,9 @@ func (r *Reader) readBulk() ([]byte, error) {
 		return nil, fmt.Errorf("%w: invalid bulk length", ErrProtocol)
 	}
 
-	// Read the payload and its terminator into a buffer that grows with the data instead of
-	// reserving the announced length, which is what keeps a declared size from being a
-	// cheap way to make the server allocate.
-	wanted := length + len(crlf)
-	buf := bytes.NewBuffer(make([]byte, 0, min(wanted, bulkPrealloc)))
-	if _, err = io.CopyN(buf, r.br, int64(wanted)); err != nil {
-		// A short copy means the announced payload never fully arrived, which is a truncated
+	payload, err := r.readPayload(length + len(crlf))
+	if err != nil {
+		// A short read means the announced payload never fully arrived, which is a truncated
 		// command rather than a clean end of stream.
 		if errors.Is(err, io.EOF) {
 			return nil, io.ErrUnexpectedEOF
@@ -146,12 +142,28 @@ func (r *Reader) readBulk() ([]byte, error) {
 		return nil, err
 	}
 
-	payload := buf.Bytes()
 	if string(payload[length:]) != crlf {
 		return nil, fmt.Errorf("%w: unterminated bulk string", ErrProtocol)
 	}
 
 	return payload[:length], nil
+}
+
+// readPayload reads exactly wanted bytes. Up to bulkPrealloc they are reserved at once. Past it the
+// buffer grows with the data instead, which is what keeps a declared size from being a cheap way to
+// make the server allocate.
+func (r *Reader) readPayload(wanted int) ([]byte, error) {
+	if wanted <= bulkPrealloc {
+		payload := make([]byte, wanted)
+		_, err := io.ReadFull(r.br, payload)
+
+		return payload, err
+	}
+
+	buf := bytes.NewBuffer(make([]byte, 0, bulkPrealloc))
+	_, err := io.CopyN(buf, r.br, int64(wanted))
+
+	return buf.Bytes(), err
 }
 
 // Status is a simple string reply such as +OK. It is a type of its own so that a caller

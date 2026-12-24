@@ -3,6 +3,7 @@ package resp
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"runtime"
@@ -147,6 +148,26 @@ func TestReaderDoesNotPreallocateDeclaredLength(t *testing.T) {
 	// Compare as unsigned and only in the growth direction; the heap may also have shrunk.
 	if after := heapInUse(); after > before && after-before > 8*1024*1024 {
 		t.Fatalf("heap grew by %d bytes for an unsent 512MB payload, want it to track the data", after-before)
+	}
+}
+
+// A payload is read one way up to bulkPrealloc and another way past it, and both have to return the
+// same bytes and tell a cut-off command from a clean end of stream.
+func TestReaderReadsBulkOnBothSidesOfThePrealloc(t *testing.T) {
+	for _, size := range []int{1, bulkPrealloc - len(crlf), bulkPrealloc - 1, 3 * bulkPrealloc} {
+		payload := strings.Repeat("x", size)
+		header := fmt.Sprintf("*1\r\n$%d\r\n", size)
+
+		args, err := NewReader(strings.NewReader(header + payload + crlf)).ReadCommand()
+		if err != nil || len(args) != 1 || string(args[0]) != payload {
+			t.Errorf("ReadCommand() of %d bytes = %d arguments, %v, want the payload back", size, len(args), err)
+		}
+
+		for _, cut := range []string{"", payload[:size/2], payload, payload + "\r"} {
+			if _, err := NewReader(strings.NewReader(header + cut)).ReadCommand(); !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Errorf("ReadCommand() of %d bytes cut at %d error = %v, want %v", size, len(cut), err, io.ErrUnexpectedEOF)
+			}
+		}
 	}
 }
 
