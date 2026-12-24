@@ -52,13 +52,14 @@ git tag v1.2.3 && git push origin v1.2.3
 | `changes/v1.2.3.md` exists on `main` | The workflow fails in two seconds without it, after the tag is already pushed |
 | `make all` passes | Nothing downstream runs the tests |
 | `go test ./pkg/kvs -run TestPublicAPISurface` passes | An unintended change to the exported Go surface is a broken promise — see [Compatibility](../compatibility/) |
-| `goreleaser check` passes | Catches deprecated configuration before a floating GoReleaser version turns it into a failed release |
+| `goreleaser check build/package/goreleaser.yaml` passes | Catches deprecated configuration before a floating GoReleaser version turns it into a failed release |
 | The tap still holds its formula | Deleting it before the cask exists leaves `brew install skyoo2003/tap/kvs` with nothing to resolve. The swap belongs after the release job, not before the tag — see below |
 
 A local rehearsal that does everything except publish:
 
 ```sh
-goreleaser release --snapshot --clean         # add --skip=docker without a docker daemon
+# add --skip=docker without a docker daemon
+goreleaser release --snapshot --clean --config build/package/goreleaser.yaml
 ```
 
 The `goreleaser` job in `.github/workflows/cd.yml` runs the same command on every pull request
