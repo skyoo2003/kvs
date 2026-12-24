@@ -33,10 +33,8 @@ const soakSizeCap = 2 << 30
 // would measure the stat.
 const soakSizeEvery = 10000
 
-// The append log is compacted when Open replays it and nowhere else, so a process that stays
-// up keeps appending - clustering.md says so, and this puts a number on it. A rate is more use
-// to whoever has to size a disk than the sentence alone. Changing that behavior is not v1
-// work; measuring it is.
+// The append log grows until it is due a compaction, and this puts a number on how fast. A run long
+// enough to reach compactFloor shows it shrinking again.
 func TestSoakMeasuresLogGrowth(t *testing.T) {
 	if *soakFor == 0 {
 		t.Skip("soak run is off; pass -soak <duration>, or run make soak")

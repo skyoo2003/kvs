@@ -263,7 +263,7 @@ no slots to report. See [Durability and Clustering](../clustering/).
 
 **RDB and AOF files** are absent as formats. `--data-dir` keeps an append log of its own that
 serves the same purpose, and there is no `SAVE`, `BGSAVE`, or `BGREWRITEAOF` to drive it: the log
-is written as part of each write and compacted at startup.
+is written as part of each write and compacted at startup and as it grows.
 
 `SCRIPT KILL` and the `_RO` script variants are absent too, as is the `cmsgpack` library inside
 a script.

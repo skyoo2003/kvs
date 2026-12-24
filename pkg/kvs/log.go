@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log"
 	"os"
 	"path/filepath"
@@ -69,6 +70,21 @@ const (
 // belongs to datadir because that package has to recognize a directory holding one, and two
 // spellings of it would mean a log this build writes and the next one fails to notice.
 const logName = datadir.LogName
+
+// compactName is what a new log is called until it is complete. The name is fixed, so that one a crash
+// cut short is overwritten by the next rather than left behind.
+const compactName = logName + ".compact"
+
+// The log is rewritten once it reaches compactFloor bytes and twice the size the last rewrite left it
+// at, which are the defaults Redis uses. The factor keeps the cost in proportion to what is written,
+// and the floor keeps a small keyspace from being rewritten all the time.
+const (
+	compactFloor  = 64 << 20
+	compactFactor = 2
+)
+
+// errClosing ends a rewrite that Close would otherwise have to wait for.
+var errClosing = errors.New("the log is closing")
 
 // record is one durable change. Value holds the encoded form and value the original: encoding
 // is deferred to commit so that a value the codec cannot handle fails the write that stored
@@ -146,12 +162,20 @@ type appendLog struct {
 
 	// mu guards everything below except file, which belongs to whoever set flushing.
 	mu   sync.Mutex
-	idle *sync.Cond // signaled when flushing clears
+	idle *sync.Cond // signaled when flushing or compacting clears
 	file logFile
 	// buffered holds the records not handed to the file yet, up to and including revision queued.
 	buffered []byte
 	queued   int64
 	flushing bool
+	// size is how long the file is, and base what it was when it was last rewritten.
+	size, base int64
+	floor      int64 // compactFloor, outside the tests
+	// compacting is set from the moment a rewrite is due until it is over. While copying is set too,
+	// everything enqueued is added to tail as well, which is what the new file still lacks.
+	compacting, copying bool
+	tail                []byte
+	closing             bool
 	// failure is the first error the file gave. What reached the disk is unknown from then on, so
 	// it is never cleared: a later flush that succeeded would say nothing about this one.
 	failure error
@@ -175,7 +199,7 @@ func openLog(dir string) (*appendLog, error) {
 		return nil, fmt.Errorf("open log: %w", err)
 	}
 
-	lg := &appendLog{file: file, path: path}
+	lg := &appendLog{file: file, path: path, floor: compactFloor}
 	lg.idle = sync.NewCond(&lg.mu)
 
 	return lg, nil
@@ -218,8 +242,12 @@ func (l *appendLog) enqueue(rev int64, lines frame) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	start := len(l.buffered)
 	for _, line := range lines {
 		l.buffered = append(append(l.buffered, line...), '\n')
+	}
+	if l.copying {
+		l.tail = append(l.tail, l.buffered[start:]...)
 	}
 	l.queued = rev
 }
@@ -264,12 +292,17 @@ func (l *appendLog) flushLocked() {
 	l.mu.Lock()
 	l.flushing = false
 	if err != nil {
-		l.failure = err
-		log.Printf("kvs: %s failed, refusing writes until a restart: %v", l.path, err)
+		l.failLocked(err)
 	} else {
 		l.synced.Store(upTo)
+		l.size += int64(len(batch))
 	}
 	l.idle.Broadcast()
+}
+
+func (l *appendLog) failLocked(err error) {
+	l.failure = err
+	log.Printf("kvs: %s failed, refusing writes until a restart: %v", l.path, err)
 }
 
 // failed is the error that stopped the log, or nil while it works.
@@ -280,57 +313,200 @@ func (l *appendLog) failed() error {
 	return l.failure
 }
 
-// rewrite replaces the log with one holding just the records given and leaves it open for
-// appending. Startup does this right after the replay, when the whole live keyspace is already
-// in memory: compaction therefore costs nothing extra and needs no background worker.
-//
-// ponytail: the log only shrinks at startup, so a long-running process grows it without bound.
-// Rewriting once it outgrows the keyspace by some factor is the upgrade path.
-func (l *appendLog) rewrite(lines frame) error {
-	dir := filepath.Dir(l.path)
+// claimCompaction reports whether the log has outgrown its keyspace. The caller it says yes to has to
+// call rewrite, or endCompaction if it cannot.
+func (l *appendLog) claimCompaction() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 
-	temp, err := os.CreateTemp(dir, logName+".*")
+	due := l.size >= max(l.floor, compactFactor*l.base)
+	if !due || l.compacting || l.closing || l.failure != nil {
+		return false
+	}
+	l.compacting = true
+
+	return true
+}
+
+// startCopying has everything enqueued from here on reach the new file too. The caller holds the
+// store's lock, so that no write falls between the snapshot it takes there and this.
+func (l *appendLog) startCopying() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.copying, l.tail = true, nil
+}
+
+func (l *appendLog) endCompaction() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.compacting, l.copying, l.tail = false, false, nil
+	// Also after a rewrite that failed, which is tried again once the log has doubled rather than at
+	// the next write.
+	l.base = l.size
+	l.idle.Broadcast()
+}
+
+// rewrite replaces the log with one holding just the records given, plus whatever was enqueued since
+// startCopying, and leaves it open for appending. Startup does this right after the replay, and a
+// running store when the log has outgrown it.
+//
+// Writes carry on into the old log until the new one holds everything but the last few. An error up to
+// the rename leaves the old log in charge, as if nothing had been tried. One after it is a failure of
+// the log, because there is no telling which of the two a crash would leave.
+func (l *appendLog) rewrite(records iter.Seq2[[]byte, error]) error {
+	path := filepath.Join(filepath.Dir(l.path), compactName)
+	//nolint:gosec // The path is the data directory the operator named; that is the feature.
+	next, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("create log: %w", err)
 	}
-	// Harmless once the rename below has moved the file out from under it, and the only way
-	// a failure part-way through does not leave litter behind.
-	defer func() { _ = os.Remove(temp.Name()) }()
+	// Harmless once the rename has moved the file out from under it.
+	defer func() { _ = os.Remove(path) }()
+	defer func() { _ = next.Close() }()
 
-	if err = writeLines(temp, lines); err != nil {
-		_ = temp.Close()
-
+	if err := l.writeRecords(next, records); err != nil {
 		return err
 	}
-	if err = temp.Close(); err != nil {
-		return fmt.Errorf("close log: %w", err)
+
+	return l.switchTo(next)
+}
+
+// writeRecords fills and flushes the new file, up to a point close enough to the present for switchTo
+// to be quick.
+func (l *appendLog) writeRecords(next *os.File, records iter.Seq2[[]byte, error]) error {
+	const closeEnough = 1 << 20
+
+	writer := bufio.NewWriter(next)
+	for line, err := range records {
+		if err != nil {
+			return err
+		}
+		if l.isClosing() {
+			return errClosing
+		}
+		// The writer keeps its first error for Flush to return.
+		_, _ = writer.Write(line)
+		_ = writer.WriteByte('\n')
 	}
 
-	if err = os.Rename(temp.Name(), l.path); err != nil {
-		return fmt.Errorf("replace log: %w", err)
+	for {
+		tail := l.takeTail()
+		_, _ = writer.Write(tail)
+		if len(tail) < closeEnough {
+			break
+		}
 	}
+
+	if err := writer.Flush(); err != nil {
+		return fmt.Errorf("write log: %w", err)
+	}
+	if err := next.Sync(); err != nil {
+		return fmt.Errorf("flush log: %w", err)
+	}
+
+	return nil
+}
+
+func (l *appendLog) isClosing() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	// Startup rewrites before there is anything to close.
+	return l.closing
+}
+
+func (l *appendLog) takeTail() []byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	tail := l.tail
+	l.tail = nil
+
+	return tail
+}
+
+// switchTo adds what next still lacks and puts it in the place of the current file. It takes the
+// place of a flush: writers wait for it, and what it leaves on disk is everything queued before it.
+func (l *appendLog) switchTo(next *os.File) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	for l.flushing {
+		l.idle.Wait()
+	}
+	if l.failure != nil {
+		return l.failure
+	}
+
+	tail, buffered, upTo := l.tail, l.buffered, l.queued
+	l.tail, l.buffered, l.copying, l.flushing = nil, nil, false, true
+	l.mu.Unlock()
+
+	err := appendAndSync(next, tail)
+	renamed, size := false, int64(0)
+	if err == nil {
+		renamed, size, err = l.replaceFile(next)
+	}
+
+	l.mu.Lock()
+	l.flushing = false
+	l.idle.Broadcast()
+
+	switch {
+	case err == nil:
+		l.synced.Store(upTo)
+		l.size, l.base = size, size
+	case renamed:
+		l.failLocked(err)
+	default:
+		// The old file is still the log, and has yet to get these.
+		l.buffered = append(buffered, l.buffered...)
+	}
+
+	return err
+}
+
+// replaceFile renames next over the log and reopens it for appending, reporting how long it is. The
+// caller has set flushing, so the file is its own.
+func (l *appendLog) replaceFile(next *os.File) (renamed bool, size int64, err error) {
+	info, err := next.Stat()
+	if err != nil {
+		return false, 0, fmt.Errorf("measure log: %w", err)
+	}
+	if err = next.Close(); err != nil {
+		return false, 0, fmt.Errorf("close log: %w", err)
+	}
+	if err = os.Rename(next.Name(), l.path); err != nil {
+		return false, 0, fmt.Errorf("replace log: %w", err)
+	}
+
 	// The rename itself has to reach the disk, or a crash can leave the directory naming
 	// neither the old file nor the new one.
-	if syncErr := datadir.SyncDir(dir); syncErr != nil {
-		return syncErr
+	if syncErr := datadir.SyncDir(filepath.Dir(l.path)); syncErr != nil {
+		return true, 0, syncErr
 	}
-
 	if err = l.file.Close(); err != nil {
-		return fmt.Errorf("close log: %w", err)
+		return true, 0, fmt.Errorf("close log: %w", err)
 	}
 
 	file, err := os.OpenFile(l.path, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return fmt.Errorf("reopen log: %w", err)
+		return true, 0, fmt.Errorf("reopen log: %w", err)
 	}
 	l.file = file
 
-	return nil
+	return true, info.Size(), nil
 }
 
 // close flushes what is still buffered and lets the file go. Nothing may be enqueued once it starts.
 func (l *appendLog) close() error {
 	l.mu.Lock()
+	l.closing = true
+	for l.compacting {
+		l.idle.Wait()
+	}
 	last := l.queued
 	l.mu.Unlock()
 
@@ -354,30 +530,6 @@ func appendAndSync(file logFile, batch []byte) error {
 	if _, err := file.Write(batch); err != nil {
 		return fmt.Errorf("write log: %w", err)
 	}
-	if err := file.Sync(); err != nil {
-		return fmt.Errorf("flush log: %w", err)
-	}
-
-	return nil
-}
-
-// writeLines appends the frame as one newline separated record per line, the format replay
-// reads back, and flushes it before returning.
-func writeLines(file *os.File, lines frame) error {
-	writer := bufio.NewWriter(file)
-	for _, line := range lines {
-		if _, err := writer.Write(line); err != nil {
-			return fmt.Errorf("write log: %w", err)
-		}
-		if err := writer.WriteByte('\n'); err != nil {
-			return fmt.Errorf("write log: %w", err)
-		}
-	}
-
-	if err := writer.Flush(); err != nil {
-		return fmt.Errorf("write log: %w", err)
-	}
-
 	if err := file.Sync(); err != nil {
 		return fmt.Errorf("flush log: %w", err)
 	}

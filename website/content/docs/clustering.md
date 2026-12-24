@@ -40,18 +40,19 @@ answering reads of what is known to be on disk.
 was cut short stops being read there, kvs says how many bytes it dropped, and startup rewrites
 the file without them.
 
-**The log is compacted at startup, not while running.** The replay leaves the whole live
-keyspace in memory, so rewriting the log costs nothing extra at that moment and needs no
-background worker. A long-running process grows its log without bound in the meantime.
+**The log is compacted at startup and while running.** kvs rewrites it from the live keyspace every
+time it starts, and again whenever the log reaches 64 MiB and twice the size the last rewrite left it
+at. Reads and writes carry on meanwhile. The old log stays in charge until the new one is complete, so
+a crash part-way through loses nothing, and the disk needs room for both: allow three times what the
+keyspace takes in the log, or 64 MiB plus the keyspace if that is more.
 
-How fast is worth knowing before you size a disk. Four hours of continuous writes over a
+How fast it grows between rewrites depends on the writes. Before kvs compacted while running, four hours of continuous writes over a
 thousand keys — 1,726,455 of them, so every key was overwritten some seventeen hundred times —
 left an **87MB log for a keyspace that never exceeded a thousand entries**, at **51 bytes per
 write**. That last figure is this workload's, not yours: a record carries the key and the
 encoded value, so your own average record is what scales it. The shape is what carries over —
 the log grows with writes, not with time and not with how much data you are keeping. Memory
-settled over the same four hours, 1.11MB to 1.22MB, so it is the disk that needs watching, and
-a restart is what reclaims it.
+settled over the same four hours, 1.11MB to 1.22MB.
 
 **One node means one disk.** Durability is not availability: a lost disk is lost data, and a
 stopped process is a stopped service. That is what clustering is for.
