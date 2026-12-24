@@ -602,3 +602,32 @@ func TestRESPScanCursorResumesOnAnotherConnection(t *testing.T) {
 		t.Fatalf("SCAN across two connections saw %d keys, want 30", len(seen))
 	}
 }
+
+// A number kept as text has to stay one. After an infinity there is nothing left to add to.
+func TestRESPIncrByFloatRefusesWhatIsNotFinite(t *testing.T) {
+	client := newRESPClient(t, kvs.NewStore())
+	client.do("+OK"+respCRLF, "SET", "n", "1.7e308")
+	client.do(":1"+respCRLF, "HSET", "h", "f", "1.7e308")
+
+	notFinite, notFloat := "-"+errRESPNotFinite.Error()+respCRLF, "-"+errRESPNotFloat.Error()+respCRLF
+	for delta, want := range map[string]string{
+		"1.7e308": notFinite, "inf": notFinite, "-inf": notFinite, "nan": notFloat, "1_0": notFloat,
+	} {
+		client.do(want, "INCRBYFLOAT", "n", delta)
+		client.do(want, "HINCRBYFLOAT", "h", "f", delta)
+	}
+	client.do(notFinite, "INCRBYFLOAT", "fresh", "inf")
+
+	client.do("$7"+respCRLF+"1.7e308"+respCRLF, "GET", "n")
+	client.do("$7"+respCRLF+"1.7e308"+respCRLF, "HGET", "h", "f")
+	client.do(":0"+respCRLF, "EXISTS", "fresh")
+}
+
+// Clients look for the spelling Redis uses.
+func TestRESPInfiniteScoresAreSpelledAsInRedis(t *testing.T) {
+	client := newRESPClient(t, kvs.NewStore())
+	client.do(":2"+respCRLF, "ZADD", "z", "+Inf", "top", "-Infinity", "low")
+	client.do("$3"+respCRLF+"inf"+respCRLF, "ZSCORE", "z", "top")
+	client.do("$4"+respCRLF+"-inf"+respCRLF, "ZINCRBY", "z", "5", "low")
+	client.do("-"+errRESPNotFloat.Error()+respCRLF, "ZADD", "z", "1_0", "m")
+}

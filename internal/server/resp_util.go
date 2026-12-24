@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/rand"
 	"encoding/binary"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -41,7 +42,36 @@ func addOverflows(a, b int64) bool {
 // respFormatFloat renders a float the way Redis does: the shortest form that reads back
 // as the same number, with no exponent and no trailing zeros.
 func respFormatFloat(value float64) string {
+	switch {
+	case math.IsInf(value, 1):
+		return "inf"
+	case math.IsInf(value, -1):
+		return "-inf"
+	}
+
 	return strconv.FormatFloat(value, 'f', -1, 64)
+}
+
+// respParseFloat reads a float from a client or out of a stored value. The infinities are numbers here,
+// and NaN is not. Go also takes underscores between digits, which Redis does not.
+func respParseFloat(text string) (float64, error) {
+	value, err := strconv.ParseFloat(text, 64)
+	if err != nil || math.IsNaN(value) || strings.Contains(text, "_") {
+		return 0, errRESPNotFloat
+	}
+
+	return value, nil
+}
+
+// respAddFloat adds for the commands that keep a number as text. Redis refuses to store one there that
+// is not finite, since nothing could be added to it afterwards.
+func respAddFloat(current, delta float64) (string, error) {
+	sum := current + delta
+	if math.IsInf(sum, 0) || math.IsNaN(sum) {
+		return "", errRESPNotFinite
+	}
+
+	return respFormatFloat(sum), nil
 }
 
 // respRange resolves an inclusive Redis index range against a container of size elements

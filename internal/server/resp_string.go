@@ -51,6 +51,7 @@ var (
 	errRESPIndexRange     = errors.New("ERR index out of range")
 	errRESPMinMaxFloat    = errors.New("ERR min or max is not a float")
 	errRESPNoIncrOption   = errors.New("ERR ZADD with the INCR option is not supported")
+	errRESPNotFinite      = errors.New("ERR increment would produce NaN or Infinity")
 	errRESPNaNResult      = errors.New("ERR resulting score is not a number (NaN)")
 
 	// errRESPWrongPass and errRESPNoPassword carry protocol messages rather than Go error
@@ -468,7 +469,7 @@ func (c *respConn) cmdIncr(args [][]byte) error {
 }
 
 func (c *respConn) cmdIncrByFloat(args [][]byte) error {
-	delta, err := strconv.ParseFloat(string(args[2]), 64)
+	delta, err := respParseFloat(string(args[2]))
 	if err != nil {
 		return c.writer.WriteError(errRESPNotFloat.Error())
 	}
@@ -483,13 +484,16 @@ func (c *respConn) cmdIncrByFloat(args [][]byte) error {
 			if err != nil {
 				return err
 			}
-			if current, err = strconv.ParseFloat(stored, 64); err != nil {
+			if current, err = respParseFloat(stored); err != nil {
 				return errRESPNotFloat
 			}
 			expiresAt = entry.ExpiresAt
 		}
 
-		result = respFormatFloat(current + delta)
+		var err error
+		if result, err = respAddFloat(current, delta); err != nil {
+			return err
+		}
 		tx.Set(string(args[1]), kvs.Entry{Value: result, ExpiresAt: expiresAt})
 
 		return nil

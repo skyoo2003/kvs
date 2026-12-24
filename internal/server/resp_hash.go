@@ -267,7 +267,7 @@ func (c *respConn) cmdHIncrBy(args [][]byte) error {
 }
 
 func (c *respConn) cmdHIncrByFloat(args [][]byte) error {
-	delta, err := strconv.ParseFloat(string(args[3]), 64)
+	delta, err := respParseFloat(string(args[3]))
 	if err != nil {
 		return c.writer.WriteError(errRESPNotFloat.Error())
 	}
@@ -281,12 +281,14 @@ func (c *respConn) cmdHIncrByFloat(args [][]byte) error {
 
 		current := float64(0)
 		if stored, ok := hash[string(args[2])]; ok {
-			if current, err = strconv.ParseFloat(stored, 64); err != nil {
+			if current, err = respParseFloat(stored); err != nil {
 				return errRESPHashNotFloat
 			}
 		}
 
-		result = respFormatFloat(current + delta)
+		if result, err = respAddFloat(current, delta); err != nil {
+			return err
+		}
 		hash[string(args[2])] = result
 		delta := respDelta{Add: []string{string(args[2]), hash[string(args[2])]}}
 		respStoreCollection(tx, string(args[1]), entry, hash, len(hash), &delta)
