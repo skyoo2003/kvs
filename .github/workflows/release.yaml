@@ -66,6 +66,8 @@ jobs:
         GH_TOKEN: ${{ steps.tap_token.outputs.token }}
       run: |
         tap_dir="$RUNNER_TEMP/homebrew-tap"
+        # gh repo clone authenticates only the clone, so git push needs this.
+        gh auth setup-git
         gh repo clone skyoo2003/homebrew-tap "$tap_dir"
         ruby scripts/modernize-homebrew-cask.rb "$tap_dir/Casks/kvs.rb"
         git -C "$tap_dir" diff --check
