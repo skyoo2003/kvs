@@ -76,7 +76,7 @@ homebrew_casks:
     name: homebrew-tap
     token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
   homepage: "https://github.com/skyoo2003/kvs"
-  description: "A key-value store you can run as a server or import as a Go module"
+  description: "Lightweight key-value store and server that answers a subset of Redis commands"
   license: "Apache-2.0"
   # Nothing signs or notarizes these binaries, so Gatekeeper quarantines what the cask staged and
   # the first run dies on a dialog rather than an error. Stripping the attribute is what makes an

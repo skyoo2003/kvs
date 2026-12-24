@@ -3,18 +3,18 @@ title: "Overview"
 weight: 1
 ---
 
-KVS is a key-value store written in Go. It can be used as a library, via its CLI, or as a server with HTTP, gRPC, and Redis/Valkey compatible interfaces. The keyspace lives in memory by default, and on disk or across a cluster when asked.
+KVS is a lightweight key-value store and server written in Go. Import it as a library, or run it as a server that existing Redis and Valkey clients can connect to. The server answers a [subset of Redis commands](../redis-api/), not all of them, and serves the same keyspace over HTTP and gRPC. The keyspace lives in memory by default, and on disk or across a cluster when asked.
 
 ## Features
 
 - **Key-value store** — thread-safe `Store` with `Get`, `Put`, `Delete`; in memory unless given a data directory
 - **HTTP server** — JSON REST API at `/v1/keys/{key}` with health check at `/healthz`
 - **gRPC server** — protobuf-based KV service with gRPC health checking
-- **Redis/Valkey API** — RESP2 server on `127.0.0.1:6379`, so `redis-cli` and `go-redis` connect directly
+- **Redis/Valkey API** — RESP2 server on `127.0.0.1:6379`, so `redis-cli` and `go-redis` connect directly; streams, blocking commands, and ACLs are not implemented
 - **Durability** — `--data-dir` appends every change to a log and replays it at startup, so the keyspace survives a restart
 - **Clustering** — `--raft-addr` joins a Raft cluster, so losing the leader costs an election rather than a person
 - **Cobra/Viper CLI** — `serve` command with configurable listen addresses
-- **Library** — import `github.com/skyoo2003/kvs/pkg/kvs` in Go programs
+- **Library** — import `github.com/skyoo2003/kvs/pkg/kvs` in Go programs for the store itself; the servers and clustering come with the `kvs` binary
 - **Docker** — container images published to `ghcr.io/skyoo2003/kvs`
 
 ## Installation
