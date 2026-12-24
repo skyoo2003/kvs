@@ -214,7 +214,6 @@ func (s *RESPServer) newConn(netConn net.Conn) *respConn {
 		server:  s,
 		netConn: netConn,
 		writer:  resp.NewWriter(netConn),
-		authed:  s.password == "",
 		pushes:  make(chan respPush, respPushDepth),
 		done:    make(chan struct{}),
 	}
@@ -222,6 +221,7 @@ func (s *RESPServer) newConn(netConn net.Conn) *respConn {
 	// the flush into the read path covers that for every case, including a pipelined batch
 	// whose last command arrives split across TCP segments.
 	conn.reader = resp.NewReader(flushBeforeRead{conn: conn})
+	conn.setAuthed(s.password == "")
 
 	return conn
 }
@@ -627,6 +627,18 @@ func (c *respConn) unknownSubcommand(container string, args [][]byte) error {
 		"ERR Unknown subcommand or wrong number of arguments for '%s'. Try %s HELP.",
 		sub, strings.ToUpper(container),
 	))
+}
+
+// setAuthed records whether the client may use the server, and with it how much one command may carry.
+// Commands are read whole before anything looks at them, so a client that has yet to authenticate could
+// otherwise fill the memory of a server it has no password for.
+func (c *respConn) setAuthed(authed bool) {
+	c.authed = authed
+	if authed {
+		c.reader.SetLimits(resp.DefaultLimits)
+	} else {
+		c.reader.SetLimits(resp.UnauthenticatedLimits)
+	}
 }
 
 // checkPassword compares a client credential in constant time, so that a wrong guess does

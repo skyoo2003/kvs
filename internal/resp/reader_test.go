@@ -257,3 +257,41 @@ func heapInUse() uint64 {
 
 	return stats.HeapInuse
 }
+
+func TestReaderLimits(t *testing.T) {
+	bulk := func(size int) string {
+		return fmt.Sprintf("$%d\r\n%s\r\n", size, strings.Repeat("x", size))
+	}
+	limits := Limits{Args: 3, Bulk: 10, Command: 15}
+
+	for name, tt := range map[string]struct {
+		input   string
+		refused bool
+	}{
+		"at every limit":                 {input: "*3\r\n" + bulk(10) + bulk(5) + bulk(0)},
+		"too many arguments":             {input: "*4\r\n", refused: true},
+		"too long an argument":           {input: "*1\r\n$11\r\n", refused: true},
+		"arguments too long all in all":  {input: "*2\r\n" + bulk(10) + "$6\r\n", refused: true},
+		"a command after one that fills": {input: "*2\r\n" + bulk(10) + bulk(5) + "*1\r\n" + bulk(10)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reader := NewReader(strings.NewReader(tt.input))
+			reader.SetLimits(limits)
+
+			// The input ends where the refusal has to come, so waiting for more reads as another error.
+			for {
+				_, err := reader.ReadCommand()
+				if errors.Is(err, io.EOF) && !tt.refused {
+					return
+				}
+				if err != nil {
+					if errors.Is(err, ErrProtocol) != tt.refused {
+						t.Errorf("ReadCommand() error = %v, want refused = %v", err, tt.refused)
+					}
+
+					return
+				}
+			}
+		})
+	}
+}

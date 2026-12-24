@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha1" //nolint:gosec // SHA1 names a cache entry here; the EVALSHA protocol specifies it.
 	"encoding/hex"
@@ -236,8 +235,8 @@ func (c *respConn) runScript(body string, args [][]byte, cache bool) error {
 	}
 	c.openScriptAPI(state, keys, argv)
 
-	var encoded bytes.Buffer
-	buffered := resp.NewWriter(&encoded)
+	var encoded respReplyBuffer
+	buffered := resp.NewWriter(respStopWhenOver{&encoded})
 	outerWriter, outerTx := c.writer, c.tx
 
 	var failure, expired error
@@ -262,11 +261,16 @@ func (c *respConn) runScript(body string, args [][]byte, cache bool) error {
 
 			return nil
 		}
-		if writeErr := respWriteLuaReply(buffered, state.Get(1), 0); writeErr != nil {
-			return writeErr
+		writeErr := respWriteLuaReply(buffered, state.Get(1), 0)
+		if writeErr == nil {
+			writeErr = buffered.Flush()
+		}
+		if encoded.over {
+			// The script is done, so what it wrote stays, as it does when a script fails.
+			return nil
 		}
 
-		return buffered.Flush()
+		return writeErr
 	})
 	if err != nil {
 		return c.writeFailure(err)
@@ -274,6 +278,9 @@ func (c *respConn) runScript(body string, args [][]byte, cache bool) error {
 
 	if failure != nil {
 		return c.writer.WriteError(respScriptFailure(failure, expired))
+	}
+	if encoded.over {
+		return c.writer.WriteError(respErrScriptReplyTooBig)
 	}
 
 	return c.writer.WriteRaw(encoded.Bytes())
@@ -335,7 +342,7 @@ func (c *respConn) openScriptAPI(state *lua.LState, keys, argv [][]byte) {
 // newRedisTable builds the redis table a script calls into.
 func (c *respConn) newRedisTable(state *lua.LState) *lua.LTable {
 	// One scratch buffer for the whole script: each reply is parsed before the next call runs.
-	var scratch bytes.Buffer
+	var scratch respReplyBuffer
 	writer := resp.NewWriter(&scratch)
 
 	table := state.NewTable()
@@ -354,7 +361,7 @@ func (c *respConn) newRedisTable(state *lua.LState) *lua.LTable {
 
 // scriptCallFunc builds redis.call and redis.pcall, which differ only in what they do with a
 // failure: call raises it and ends the script, pcall hands it back as a table.
-func (c *respConn) scriptCallFunc(writer *resp.Writer, scratch *bytes.Buffer, raise bool) lua.LGFunction {
+func (c *respConn) scriptCallFunc(writer *resp.Writer, scratch *respReplyBuffer, raise bool) lua.LGFunction {
 	return func(state *lua.LState) int {
 		reply, err := c.scriptCall(state, writer, scratch)
 		if err == nil {
@@ -385,7 +392,7 @@ func (c *respConn) scriptCallFunc(writer *resp.Writer, scratch *bytes.Buffer, ra
 
 // scriptCall runs one redis.call through the same dispatch table a client's command uses, so a
 // command behaves the same from either, and later ones need no second table to maintain.
-func (c *respConn) scriptCall(state *lua.LState, writer *resp.Writer, scratch *bytes.Buffer) (any, error) {
+func (c *respConn) scriptCall(state *lua.LState, writer *resp.Writer, scratch *respReplyBuffer) (any, error) {
 	args, err := respScriptCallArgs(state)
 	if err != nil {
 		return nil, err
@@ -411,6 +418,9 @@ func (c *respConn) scriptCall(state *lua.LState, writer *resp.Writer, scratch *b
 	}
 	if flushErr != nil {
 		return nil, flushErr
+	}
+	if scratch.over {
+		return nil, errors.New(respErrCallReplyTooBig)
 	}
 
 	reply, rest, err := resp.ParseReply(scratch.Bytes())
