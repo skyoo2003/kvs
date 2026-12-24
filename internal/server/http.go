@@ -21,7 +21,8 @@ type httpHandler struct {
 }
 
 type putRequest struct {
-	Value string `json:"value"`
+	// A pointer tells a missing value from an empty one.
+	Value *string `json:"value"`
 }
 
 type getResponse struct {
@@ -132,7 +133,12 @@ func (h *httpHandler) handlePut(w http.ResponseWriter, r *http.Request, key stri
 		return
 	}
 
-	if err := h.store.Put(key, req.Value); err != nil {
+	if req.Value == nil {
+		writeJSONError(w, http.StatusBadRequest, "value is required")
+		return
+	}
+
+	if err := h.store.Put(key, *req.Value); err != nil {
 		if errors.Is(err, kvs.ErrNotLeader) {
 			writeJSONError(w, http.StatusConflict, err.Error())
 			return

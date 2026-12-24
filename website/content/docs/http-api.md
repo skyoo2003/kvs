@@ -35,7 +35,7 @@ curl -X PUT http://localhost:3456/v1/keys/mykey \
   -d '{"value": "hello"}'
 ```
 
-Response `204` (no content).
+Response `204` (no content). `value` is required; an empty string is a value.
 
 ### `DELETE /v1/keys/{key}`
 
