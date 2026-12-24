@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"time"
@@ -28,10 +29,13 @@ import (
 )
 
 const (
-	// applyTimeout bounds how long a write waits for the cluster to agree. Past it the caller
-	// gets an error rather than a hang, and may or may not have landed — the same ambiguity any
-	// timed-out write has.
+	// applyTimeout bounds how long a membership change, or a new leader catching up, waits for Raft to
+	// take it. Writes have none: see propose.
 	applyTimeout = 10 * time.Second
+
+	// maxBatch is how many writes are worked out and proposed together. It is Raft's default
+	// MaxAppendEntries, so a batch reaches a follower in one message and its disk in one flush.
+	maxBatch = 64
 
 	// transportPool and transportTimeout are what Raft's own examples use.
 	transportPool    = 3
@@ -87,13 +91,16 @@ type Node struct {
 	// others.
 	id string
 
-	// applyMu serializes the two halves of a write. Working out what a transaction would change
-	// and getting the cluster to agree to it have to happen as one step, or two writes computed
-	// against the same state would both commit and the second would quietly undo the first.
+	// queue holds the writes nobody has worked out yet, oldest first.
+	queueMu sync.Mutex
+	queue   []*write
+
+	// applyMu serializes the two halves of a batch of writes. Working out what they would change and
+	// getting the cluster to agree to it have to happen as one step, or two batches computed against the
+	// same state would both commit and the second would quietly undo the first.
 	//
-	// ponytail: this makes writes strictly one at a time per leader, each paying a full
-	// consensus round. Batching several transactions into one round is the upgrade path; the
-	// milestone here is that writes come back at all, not that they come back fast.
+	// Whoever gets it runs the queue's next batch, for its own write and for everyone else in it, while
+	// later writes gather for the one after.
 	applyMu sync.Mutex
 	// caughtUpTerm is the last term this node led with its store known to hold every earlier entry.
 	// Only one node leads a term, so nothing can get ahead of the store again until the term
@@ -142,6 +149,8 @@ func Start(cfg Config, store *kvs.Store) (*Node, error) {
 
 	config := raft.DefaultConfig()
 	config.LocalID = raft.ServerID(cfg.NodeID)
+	// Lets a whole batch be waiting when Raft looks, so that it stores the entries in one go.
+	config.BatchApplyCh = true
 	config.Logger = hclog.New(&hclog.LoggerOptions{Name: "raft", Output: output, Level: hclog.Warn})
 
 	consensus, err := raft.NewRaft(config, &fsm{store: store}, logs, logs, snapshots, transport)
@@ -200,43 +209,152 @@ func (n *Node) bootstrapIfAsked(
 	return nil
 }
 
+// write is one call to Write. Everything but fn is filled in by whoever runs its batch, under applyMu.
+type write struct {
+	fn   func(tx *kvs.Tx) error
+	done bool
+	rev  int64
+	err  error
+	// panicked is what fn panicked with, kept for the goroutine that called Write: the one running the
+	// batch is serving somebody else.
+	panicked any
+}
+
+func (w *write) finish(rev int64, err error) {
+	w.done, w.rev, w.err = true, rev, err
+}
+
+// run is fn with a panic turned into an error, so that the rest of the batch goes on without it.
+func (w *write) run(tx *kvs.Tx) (err error) {
+	defer func() {
+		if panicked := recover(); panicked != nil {
+			w.panicked = fmt.Sprintf("%v\n\n%s", panicked, debug.Stack())
+			err = errors.New("write panicked")
+		}
+	}()
+
+	return w.fn(tx)
+}
+
 // Write runs fn on the leader, gets the cluster to agree on what it would change, and only then
-// lets any node change anything.
+// lets any node change anything. Writes that arrive while another is being agreed on go together in
+// the next batch. fn may run on another caller's goroutine, but never after Write has returned.
 //
 // The order is the reason Speculate exists: applying first and replicating after would leave a
 // leader that lost an election holding writes nobody else has.
 func (n *Node) Write(fn func(tx *kvs.Tx) error) (int64, error) {
+	w := &write{fn: fn}
+
+	n.queueMu.Lock()
+	n.queue = append(n.queue, w)
+	n.queueMu.Unlock()
+
+	n.runUntilDone(w)
+	if w.panicked != nil {
+		panic(w.panicked)
+	}
+
+	return w.rev, w.err
+}
+
+// runUntilDone runs batches until w was part of one. The queue is served in order, so that is the next
+// one unless more than a batch is waiting ahead of it.
+func (n *Node) runUntilDone(w *write) {
 	n.applyMu.Lock()
 	defer n.applyMu.Unlock()
 
+	for !w.done {
+		n.runBatch()
+	}
+}
+
+// runBatch works out the oldest writes in the queue, proposes them, and finishes each of them. The
+// caller holds applyMu.
+func (n *Node) runBatch() {
+	n.queueMu.Lock()
+	batch := slices.Clone(n.queue[:min(len(n.queue), maxBatch)])
+	n.queueMu.Unlock()
+
+	ran := len(batch)
+	if err := n.readyToLead(); err != nil {
+		for _, w := range batch {
+			w.finish(0, err)
+		}
+	} else {
+		ran = n.propose(batch)
+	}
+
+	n.queueMu.Lock()
+	n.queue = slices.Delete(n.queue, 0, ran)
+	n.queueMu.Unlock()
+}
+
+func (n *Node) readyToLead() error {
 	if n.raft.State() != raft.Leader {
-		return 0, &kvs.NotLeaderError{Leader: n.LeaderID()}
+		return &kvs.NotLeaderError{Leader: n.LeaderID()}
 	}
 
-	if err := n.catchUp(); err != nil {
-		return 0, err
+	return n.catchUp()
+}
+
+// propose works out the batch, hands Raft one entry for each write that changes something, waits for
+// them all, and reports how many writes it finished. Those are the first of the batch: SpeculateBatch
+// may leave the rest for next time.
+//
+// Every write was worked out on top of the ones before it, so none may land without them. One log
+// keeps its entries in order, so what is left to rule out is an entry Raft turned away while taking a
+// later one:
+//
+//   - The leadership left, and came back in between. The entry says which term it was worked out in,
+//     and fsm.Apply skips it in any other.
+//   - Raft was too slow to take the entry. That is why ApplyLog gets no timeout here: with one, an entry
+//     could be given up on and the next one accepted a moment later, in the same term.
+func (n *Node) propose(batch []*write) int {
+	fns := make([]func(tx *kvs.Tx) error, len(batch))
+	for i, w := range batch {
+		fns[i] = w.run
+	}
+	speculations := n.store.SpeculateBatch(fns)
+
+	futures := make([]raft.ApplyFuture, len(speculations))
+	for i, speculation := range speculations {
+		// A transaction that changed nothing has nothing to agree on.
+		if speculation.Err != nil || len(speculation.Lines) == 0 {
+			continue
+		}
+
+		// Byte slices always encode.
+		payload, _ := json.Marshal(speculation.Lines)
+		futures[i] = n.raft.ApplyLog(raft.Log{
+			Data:       payload,
+			Extensions: binary.BigEndian.AppendUint64(nil, n.caughtUpTerm),
+		}, 0)
 	}
 
-	lines, err := n.store.Speculate(fn)
-	if err != nil {
-		return 0, err
-	}
-	// A transaction that changed nothing has nothing to agree on.
-	if len(lines) == 0 {
-		return n.store.Revision(), nil
+	// broken is set once a write of this batch did not land. The answers after it were worked out from a
+	// change that never happened, or may not have.
+	broken := false
+	for i, w := range batch[:len(speculations)] {
+		switch {
+		case futures[i] != nil:
+			rev, err := n.outcome(futures[i])
+			broken = broken || err != nil
+			w.finish(rev, err)
+		case broken:
+			// It changed nothing itself, so sending it again is safe.
+			w.finish(0, &kvs.NotLeaderError{Leader: n.LeaderID()})
+		case speculations[i].Err != nil:
+			w.finish(0, speculations[i].Err)
+		default:
+			w.finish(n.store.Revision(), nil)
+		}
 	}
 
-	payload, err := json.Marshal(lines)
-	if err != nil {
-		return 0, fmt.Errorf("encode frame: %w", err)
-	}
+	return len(speculations)
+}
 
-	// The leadership may have left and come back since catchUp, with another leader's writes in
-	// between, so the entry says which term it was worked out in and fsm.Apply checks.
-	future := n.raft.ApplyLog(raft.Log{
-		Data:       payload,
-		Extensions: binary.BigEndian.AppendUint64(nil, n.caughtUpTerm),
-	}, applyTimeout)
+// outcome waits for one proposed entry and says what became of it.
+func (n *Node) outcome(future raft.ApplyFuture) (int64, error) {
 	if err := future.Error(); err != nil {
 		if errors.Is(err, raft.ErrNotLeader) {
 			return 0, &kvs.NotLeaderError{Leader: n.LeaderID()}
@@ -397,7 +515,12 @@ func (n *Node) LeaderID() string {
 func (n *Node) Close() error {
 	n.store.SetReplicator(nil)
 
-	if err := n.raft.Shutdown().Error(); err != nil {
+	// Raft never answers an entry still in its queue when it stops, so the batch being agreed on goes
+	// first. While Raft runs it answers every entry, if only to say that the leadership is lost.
+	n.applyMu.Lock()
+	err := n.raft.Shutdown().Error()
+	n.applyMu.Unlock()
+	if err != nil {
 		return fmt.Errorf("shut down raft: %w", err)
 	}
 	if err := n.transport.Close(); err != nil {

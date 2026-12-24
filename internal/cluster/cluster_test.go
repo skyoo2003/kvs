@@ -7,7 +7,9 @@ import (
 	"net"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -314,6 +316,238 @@ func TestWriteStalledAcrossTwoElectionsUndoesNothing(t *testing.T) {
 			t.Errorf("counter on %s after %d acknowledged increments = %d", node.id, acknowledged, got)
 		}
 	}
+}
+
+// Writes that arrive together are agreed on together, and each still counts, builds on the one before
+// it, and gets a revision of its own.
+func TestBatchedWritesBuildOnEachOther(t *testing.T) {
+	t.Parallel()
+
+	node := startCluster(t, 1)[0]
+	waitForLeader(t, []*testNode{node})
+
+	refusal := errors.New("no")
+	const writes = maxBatch + 10
+	fns := make([]func(tx *kvs.Tx) error, writes)
+	for i := range fns {
+		fns[i] = increment
+	}
+	fns[3] = func(tx *kvs.Tx) error { return errors.Join(increment(tx), refusal) }
+	fns[4] = func(tx *kvs.Tx) error { panic("bad command") }
+
+	results := writeTogether(t, node, fns...)
+	last := int64(0)
+	for i, result := range results {
+		switch i {
+		case 3:
+			if !errors.Is(result.err, refusal) {
+				t.Errorf("write %d error = %v, want %v", i, result.err, refusal)
+			}
+		case 4:
+			if text, _ := result.panicked.(string); !strings.Contains(text, "bad command") {
+				t.Errorf("write %d panicked with %v, want its own panic back", i, result.panicked)
+			}
+		default:
+			if result.err != nil || result.panicked != nil || result.rev <= last {
+				t.Errorf("write %d = revision %d, %v, %v, want one past %d", i, result.rev, result.err, result.panicked, last)
+			}
+			last = result.rev
+		}
+	}
+	if got, want := counter(t, node), writes-2; got != want {
+		t.Fatalf("counter = %d, want %d", got, want)
+	}
+}
+
+// An optimistic transaction has to notice a write it was batched behind, though that write has not been
+// applied when the batch is worked out.
+func TestABatchDoesNotHideAConflictFromAWatch(t *testing.T) {
+	t.Parallel()
+
+	node := startCluster(t, 1)[0]
+	waitForLeader(t, []*testNode{node})
+	watch := node.store.Watch("counter")
+	defer watch.Close()
+
+	conflicted := false
+	results := writeTogether(t, node, increment, func(tx *kvs.Tx) error {
+		if conflicted = watch.Conflicted(); !conflicted {
+			tx.Set("counter", kvs.Entry{Value: "overwritten"})
+		}
+
+		return nil
+	})
+	for i, result := range results {
+		if result.err != nil {
+			t.Fatalf("write %d error = %v", i, result.err)
+		}
+	}
+	if !conflicted {
+		t.Fatal("Conflicted() = false after an earlier write in the batch changed the key, want true")
+	}
+	if got := counter(t, node); got != 1 {
+		t.Fatalf("counter = %d, want 1", got)
+	}
+}
+
+// The leadership leaves and comes back while a batch is being worked out. All of it builds on a store
+// another leader has since moved past, so none of it may land.
+func TestABatchStalledAcrossTwoElectionsUndoesNothing(t *testing.T) {
+	t.Parallel()
+
+	nodes := startCluster(t, 3)
+	first := waitForLeader(t, nodes)
+	second := without(nodes, first)[0]
+	if err := first.store.Write(increment); err != nil {
+		t.Fatalf("Write() error = %v", err)
+	}
+	second.mustEventuallyHold(t, "counter", "1")
+
+	batch := []func(tx *kvs.Tx) error{increment, func(tx *kvs.Tx) error {
+		handOver(t, first, second)
+		if err := second.store.Write(increment); err != nil {
+			t.Errorf("Write() on the second leader error = %v", err)
+		}
+		handOver(t, second, first)
+
+		return increment(tx)
+	}, increment}
+	results := writeTogether(t, first, batch...)
+
+	acknowledged := 2
+	for i, result := range results {
+		switch {
+		case result.err == nil:
+			acknowledged++
+		case !errors.Is(result.err, kvs.ErrNotLeader):
+			t.Errorf("write %d error = %v, want nil or %v", i, result.err, kvs.ErrNotLeader)
+		}
+	}
+	if err := first.store.Put("after", "x"); err != nil {
+		t.Fatalf("Put() after the stalled batch error = %v", err)
+	}
+	for _, node := range nodes {
+		node.mustEventuallyHold(t, "after", "x")
+		if got := counter(t, node); got != acknowledged {
+			t.Errorf("counter on %s after %d acknowledged increments = %d", node.id, acknowledged, got)
+		}
+	}
+}
+
+// A write that changes nothing still answers from what the writes before it did. If those did not
+// land, its answer is about something that may never have happened.
+func TestAnAnswerDoesNotOutliveTheBatchItBuiltOn(t *testing.T) {
+	t.Parallel()
+
+	nodes := startCluster(t, 3)
+	leader := waitForLeader(t, nodes)
+	if err := leader.store.Put("before", "x"); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+
+	saw := false
+	look := func(tx *kvs.Tx) error {
+		_, saw = tx.Get("counter")
+
+		return nil
+	}
+	results := writeTogether(t, leader, func(tx *kvs.Tx) error {
+		for _, node := range without(nodes, leader) {
+			node.stop(t)
+		}
+
+		return increment(tx)
+	}, look)
+
+	if !errors.Is(results[0].err, ErrOutcomeUnknown) {
+		t.Errorf("Write() without a majority error = %v, want %v", results[0].err, ErrOutcomeUnknown)
+	}
+	if !saw || !errors.Is(results[1].err, kvs.ErrNotLeader) {
+		t.Errorf("a look at the lost write = %v, %v, want true, %v", saw, results[1].err, kvs.ErrNotLeader)
+	}
+}
+
+// Raft never answers an entry that is still in its queue when it stops, so a node has to be done with
+// its writes before it stops Raft, or whoever sent them waits forever.
+func TestCloseLeavesNoWriteWaiting(t *testing.T) {
+	t.Parallel()
+
+	for range 5 {
+		node := startCluster(t, 1)[0]
+		waitForLeader(t, []*testNode{node})
+
+		var writers sync.WaitGroup
+		var landed atomic.Int64
+		for range 100 {
+			writers.Go(func() {
+				for {
+					if _, err := node.node.Write(increment); err != nil {
+						return
+					}
+					landed.Add(1)
+				}
+			})
+		}
+		eventually(t, "writes to land", func() bool { return landed.Load() > 0 })
+		node.stop(t)
+
+		returned := make(chan struct{})
+		go func() { writers.Wait(); close(returned) }()
+		select {
+		case <-returned:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a write is still waiting 10s after the node closed")
+		}
+	}
+}
+
+type writeResult struct {
+	rev      int64
+	err      error
+	panicked any
+}
+
+// writeTogether gets fns into the node's queue in this order before any of them is worked out, by
+// keeping the node busy with another write until they are all there.
+func writeTogether(t *testing.T, node *testNode, fns ...func(tx *kvs.Tx) error) []writeResult {
+	t.Helper()
+
+	queued := func() int {
+		node.node.queueMu.Lock()
+		defer node.node.queueMu.Unlock()
+
+		return len(node.node.queue)
+	}
+
+	var wg sync.WaitGroup
+	busy, release := make(chan struct{}), make(chan struct{})
+	wg.Go(func() {
+		if err := node.store.Write(func(*kvs.Tx) error {
+			close(busy)
+			<-release
+
+			return nil
+		}); err != nil {
+			t.Errorf("Write() ahead of the batch error = %v", err)
+		}
+	})
+	<-busy
+
+	results := make([]writeResult, len(fns))
+	for i, fn := range fns {
+		before := queued()
+		wg.Go(func() {
+			defer func() { results[i].panicked = recover() }()
+			results[i].rev, results[i].err = node.node.Write(fn)
+		})
+		for queued() == before {
+			time.Sleep(100 * time.Microsecond)
+		}
+	}
+	close(release)
+	wg.Wait()
+
+	return results
 }
 
 // A log written before entries carried a term has to replay in full after an upgrade.

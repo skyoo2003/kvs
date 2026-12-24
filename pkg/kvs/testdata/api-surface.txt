@@ -41,6 +41,13 @@ func (s *Store) Revision() int64
 
 func (s *Store) Speculate(fn func(tx *Tx) error) ([][]byte, error)
 
+type Speculation struct {
+	Lines	[][]byte
+	Err	error
+}
+
+func (s *Store) SpeculateBatch(fns []func(tx *Tx) error) []Speculation
+
 func (s *Store) Snapshot() ([][]byte, error)
 
 func (s *Store) Watch(keys ...string) *Watch

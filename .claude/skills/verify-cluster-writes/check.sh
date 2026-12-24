@@ -105,8 +105,9 @@ model no-applyMu AckedWriteKept MaxTerm=1 MaxRestarts=0 ApplyMu=FALSE >"$work/no
 model no-barrier AckedWriteKept 'Guard="none"' >"$work/no-barrier.got" &
 model no-term-check AckedWriteKept 'Guard="barrier"' MaxTerm=3 MaxRestarts=0 >"$work/no-term-check.got" &
 model lost-is-refused RefusedWriteHasNoEffect LostIsRefused=TRUE >"$work/lost-is-refused.got" &
+model enqueue-timeout RefusedWriteHasNoEffect EnqueueTimeout=TRUE >"$work/enqueue-timeout.got" &
 
-tests="TestConcurrentWritesAllCount TestFirstWriteAfterRestartKeepsEarlierWrites TestWriteCutOffMidwayIsNotReportedAsRefused TestWriteStalledAcrossTwoElectionsUndoesNothing"
+tests="TestConcurrentWritesAllCount TestFirstWriteAfterRestartKeepsEarlierWrites TestWriteCutOffMidwayIsNotReportedAsRefused TestWriteStalledAcrossTwoElectionsUndoesNothing TestBatchedWritesBuildOnEachOther TestABatchDoesNotHideAConflictFromAWatch TestABatchStalledAcrossTwoElectionsUndoesNothing TestAnAnswerDoesNotOutliveTheBatchItBuiltOn TestCloseLeavesNoWriteWaiting"
 (cd "$root" && go test ./internal/cluster -run "^(${tests// /|})\$" -count=1 -v -timeout 120s) >"$work/tests.out" 2>&1 &
 wait
 
@@ -129,6 +130,7 @@ check_model no-applyMu broken:AckedWriteKept MUTANT
 check_model no-barrier broken:AckedWriteKept MUTANT
 check_model no-term-check broken:AckedWriteKept MUTANT
 check_model lost-is-refused broken:RefusedWriteHasNoEffect MUTANT
+check_model enqueue-timeout broken:RefusedWriteHasNoEffect MUTANT
 
 echo "== Real code (internal/cluster/cluster_test.go)"
 for test in $tests; do check_test "$test"; done

@@ -6,6 +6,9 @@
 (* key's value is modelled as the set of writes it counts, so a lost or        *)
 (* unwanted increment has a name. Raft itself (hashicorp/raft) is assumed      *)
 (* correct and kept abstract; LogsAgree checks that the abstraction is sane.   *)
+(*                                                                             *)
+(* Writes that wait for each other go to Raft as a batch: one speculation over *)
+(* all of them, each on top of the ones before it, then one entry for each.    *)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
 CONSTANTS
@@ -14,7 +17,8 @@ CONSTANTS
   MaxRestarts,   \* process restarts, over all nodes
   ApplyMu,       \* TRUE: Write holds n.applyMu from the leader check to its return
   Guard,         \* what stops a stale speculation: "none", "barrier" or "term" (barrier and term check)
-  LostIsRefused  \* TRUE: ErrLeadershipLost reaches the client as NotLeaderError
+  LostIsRefused, \* TRUE: ErrLeadershipLost reaches the client as NotLeaderError
+  EnqueueTimeout \* TRUE: ApplyLog may give up on one entry and take the next one of the batch
 
 ASSUME Guard \in {"none", "barrier", "term"}
 
@@ -28,11 +32,12 @@ VARIABLES
   \* Node.Write, per client write
   pc,            \* "new", "checked", "caughtUp", "speculated", "applying", "done"
   at,            \* the node that took it
+  batch,         \* the writes it was batched with, itself included, in order
   frame,         \* what Speculate returned
   result         \* "none", "acked", "refused", "unknown"
 
 raftVars  == <<role, term, log, commit, match, agreed>>
-writeVars == <<pc, at, frame, result>>
+writeVars == <<pc, at, batch, frame, result>>
 nodeVars  == <<restarts, caughtUpTerm>>
 vars == <<raftVars, applied, nodeVars, writeVars>>
 
@@ -70,6 +75,7 @@ Init ==
   /\ caughtUpTerm = [n \in Nodes |-> 0]
   /\ pc = [w \in Writes |-> "new"]
   /\ at = [w \in Writes |-> "nowhere"]
+  /\ batch = [w \in Writes |-> <<>>]
   /\ frame = [w \in Writes |-> NoFrame]
   /\ result = [w \in Writes |-> "none"]
 
@@ -80,13 +86,20 @@ Finish(w, r) ==
   /\ result' = [result EXCEPT ![w] = r]
   /\ frame' = [frame EXCEPT ![w] = NoFrame]
 
-\* n.applyMu.Lock(), then `if n.raft.State() != raft.Leader`. A write turned away
-\* here has touched nothing, so only the writes that get past the check are modelled.
-CheckLeader(w, n) ==
-  /\ pc[w] = "new" /\ role[n] = "leader"
+Members(b) == {b[i] : i \in 1..Len(b)}
+Batches    == UNION {{b \in [1..k -> Writes] : \A i, j \in 1..k : b[i] = b[j] => i = j}
+                     : k \in 1..Cardinality(Writes)}
+Position(w) == CHOOSE i \in 1..Len(batch[w]) : batch[w][i] = w
+
+\* n.applyMu.Lock(), then `if n.raft.State() != raft.Leader`. Whoever has the lock takes the
+\* writes waiting for it, in order. A write turned away here has touched nothing, so only
+\* the writes that get past the check are modelled.
+CheckLeader(b, n) ==
+  /\ role[n] = "leader" /\ \A w \in Members(b) : pc[w] = "new"
   /\ ApplyMu => InWrite(n) = {}
-  /\ at' = [at EXCEPT ![w] = n]
-  /\ pc' = [pc EXCEPT ![w] = "checked"]
+  /\ at' = [w \in Writes |-> IF w \in Members(b) THEN n ELSE at[w]]
+  /\ batch' = [w \in Writes |-> IF w \in Members(b) THEN b ELSE batch[w]]
+  /\ pc' = [w \in Writes |-> IF w \in Members(b) THEN "checked" ELSE pc[w]]
   /\ UNCHANGED <<raftVars, applied, nodeVars, frame, result>>
 
 \* n.catchUp(): returns at once in a term it has already caught up in, and otherwise
@@ -96,42 +109,50 @@ CatchUp(w) ==
   /\ Guard # "none" /\ pc[w] = "checked"
   /\ \/ caughtUpTerm[n] = term[n]
      \/ role[n] = "leader" /\ applied[n] = Len(log[n])
-  /\ pc' = [pc EXCEPT ![w] = "caughtUp"]
+  /\ pc' = [v \in Writes |-> IF v \in Members(batch[w]) THEN "caughtUp" ELSE pc[v]]
   /\ caughtUpTerm' = [caughtUpTerm EXCEPT ![n] = term[n]]
-  /\ UNCHANGED <<raftVars, applied, restarts, at, frame, result>>
+  /\ UNCHANGED <<raftVars, applied, restarts, at, batch, frame, result>>
 
 \* The Barrier fails on a node that stopped leading, and nothing was proposed.
 CatchUpFails(w) ==
   /\ Guard # "none" /\ pc[w] = "checked"
   /\ role[at[w]] # "leader" /\ caughtUpTerm[at[w]] # term[at[w]]
-  /\ Finish(w, "refused")
-  /\ UNCHANGED <<raftVars, applied, nodeVars, at>>
+  /\ pc' = [v \in Writes |-> IF v \in Members(batch[w]) THEN "done" ELSE pc[v]]
+  /\ result' = [v \in Writes |-> IF v \in Members(batch[w]) THEN "refused" ELSE result[v]]
+  /\ UNCHANGED <<raftVars, applied, nodeVars, at, batch, frame>>
 
-\* n.store.Speculate(fn): one step, because it holds the store's lock throughout.
-\* It reads whatever this node has applied so far.
+\* n.store.SpeculateBatch(fns): one step, because it holds the store's lock throughout.
+\* It reads whatever this node has applied so far, and each write also sees the ones
+\* before it in the batch.
 Speculate(w) ==
   LET n == at[w]
       store == Store(log[n], applied[n]) IN
   /\ pc[w] = IF Guard = "none" THEN "checked" ELSE "caughtUp"
-  /\ pc' = [pc EXCEPT ![w] = "speculated"]
-  /\ frame' = [frame EXCEPT ![w] = [val |-> store.val \cup {w}, in |-> IF Guard = "term" THEN caughtUpTerm[n] ELSE 0]]
-  /\ UNCHANGED <<raftVars, applied, nodeVars, at, result>>
+  /\ pc' = [v \in Writes |-> IF v \in Members(batch[w]) THEN "speculated" ELSE pc[v]]
+  /\ frame' = [v \in Writes |-> IF v \in Members(batch[w])
+                 THEN [val |-> store.val \cup {batch[w][i] : i \in 1..Position(v)},
+                       in |-> IF Guard = "term" THEN caughtUpTerm[n] ELSE 0]
+                 ELSE frame[v]]
+  /\ UNCHANGED <<raftVars, applied, nodeVars, at, batch, result>>
 
-\* n.raft.ApplyLog, with caughtUpTerm in Extensions: the leader appends the
-\* entry, a non-leader answers ErrNotLeader.
+\* n.raft.ApplyLog for each write of the batch in turn, with caughtUpTerm in Extensions:
+\* the leader appends the entry, a non-leader answers ErrNotLeader. Raft takes them one
+\* by one, so the leadership can change between two of them.
 RaftApply(w) ==
   LET n == at[w] IN
   /\ pc[w] = "speculated"
-  /\ IF role[n] = "leader"
-     THEN /\ log' = [log EXCEPT ![n] = Append(@,
-               [term |-> term[n], write |-> w, val |-> frame[w].val,
-                in |-> frame[w].in])]
-          /\ match' = [match EXCEPT ![n][n] = Len(log[n]) + 1]
-          /\ pc' = [pc EXCEPT ![w] = "applying"]
-          /\ frame' = [frame EXCEPT ![w] = NoFrame]
-          /\ UNCHANGED result
-     ELSE Finish(w, "refused") /\ UNCHANGED <<log, match>>
-  /\ UNCHANGED <<role, term, commit, agreed, applied, nodeVars, at>>
+  /\ \A i \in 1..(Position(w) - 1) : pc[batch[w][i]] # "speculated"
+  /\ \/ /\ role[n] = "leader"
+        /\ log' = [log EXCEPT ![n] = Append(@,
+             [term |-> term[n], write |-> w, val |-> frame[w].val,
+              in |-> frame[w].in])]
+        /\ match' = [match EXCEPT ![n][n] = Len(log[n]) + 1]
+        /\ pc' = [pc EXCEPT ![w] = "applying"]
+        /\ frame' = [frame EXCEPT ![w] = NoFrame]
+        /\ UNCHANGED result
+     \/ /\ role[n] # "leader" \/ EnqueueTimeout
+        /\ Finish(w, "refused") /\ UNCHANGED <<log, match>>
+  /\ UNCHANGED <<role, term, commit, agreed, applied, nodeVars, at, batch>>
 
 \* fsm.Apply on any node. On the node that proposed the entry it also answers
 \* future.Response(), which is when Write returns to the client.
@@ -143,7 +164,7 @@ FSMApply(n) ==
   /\ IF w # "noop" /\ w \in InWrite(n)
      THEN Finish(w, IF w \in Store(log[n], i).val THEN "acked" ELSE "refused")
      ELSE UNCHANGED <<pc, frame, result>>
-  /\ UNCHANGED <<raftVars, nodeVars, at>>
+  /\ UNCHANGED <<raftVars, nodeVars, at, batch>>
 
 (**************************** Raft, kept abstract *****************************)
 
@@ -155,7 +176,7 @@ StepDownWrites(S) ==
   /\ pc' = [w \in Writes |-> IF w \in Lost(S) THEN "done" ELSE pc[w]]
   /\ result' = [w \in Writes |-> IF w \in Lost(S)
                  THEN (IF LostIsRefused THEN "refused" ELSE "unknown") ELSE result[w]]
-  /\ UNCHANGED <<at, frame>>
+  /\ UNCHANGED <<at, batch, frame>>
 
 UpToDate(n, m) ==
   LET lastTerm(l) == IF l = <<>> THEN 0 ELSE l[Len(l)].term IN
@@ -220,10 +241,10 @@ Restart(n) ==
   /\ pc' = [w \in Writes |-> IF w \in InWrite(n) THEN "done" ELSE pc[w]]
   /\ result' = [w \in Writes |-> IF w \in InWrite(n) THEN "unknown" ELSE result[w]]
   /\ frame' = [w \in Writes |-> IF w \in InWrite(n) THEN NoFrame ELSE frame[w]]
-  /\ UNCHANGED <<term, log, agreed, at>>
+  /\ UNCHANGED <<term, log, agreed, at, batch>>
 
 Next ==
-  \/ \E w \in Writes, n \in Nodes : CheckLeader(w, n)
+  \/ \E b \in Batches, n \in Nodes : CheckLeader(b, n)
   \/ \E w \in Writes : Speculate(w)
   \/ \E w \in Writes : CatchUp(w)
   \/ \E w \in Writes : CatchUpFails(w)

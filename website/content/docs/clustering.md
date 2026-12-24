@@ -101,7 +101,8 @@ that moves to another `--raft-addr` has to be removed first too.
 
 **An acknowledged write survives losing a minority.** A majority has it on disk before the
 command answers, so any surviving majority still has it. This is strong consistency, not
-eventual: the price is that every write pays one consensus round.
+eventual: the price is that every write waits for one consensus round. Writes that arrive while a round
+is under way share the next one, up to 64 of them.
 
 **Failover needs no person.** Stop the leader and the survivors elect a replacement on their
 own.
@@ -173,8 +174,7 @@ with the majority and cannot accept a single write still looks healthy to both. 
 liveness checks; treat them as "this process is up", not "this node is useful".
 
 **No sharding.** Every node holds the whole keyspace, so the cluster is as large as one node can
-hold. Writes are serialized through the leader, one consensus round each: this is built for
-staying up, not for throughput.
+hold. All writes go through the one leader: this is built for staying up, not for throughput.
 
 **A node that restarts faster than it can snapshot never truncates its log.** Raft discards log
 entries only once a snapshot covers them. It considers taking one every two to four minutes, and
