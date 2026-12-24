@@ -45,6 +45,7 @@ func NewHTTPHandler(store *kvs.Store) http.Handler {
 	handler := &httpHandler{store: store}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", handler.handleHealth)
+	mux.HandleFunc("/readyz", handler.handleReady)
 	mux.HandleFunc("/v1/keys/", handler.handleKey)
 
 	return mux
@@ -53,6 +54,24 @@ func NewHTTPHandler(store *kvs.Store) http.Handler {
 func (h *httpHandler) handleHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+}
+
+// handleReady reports whether a write sent to this node now would be taken, here or by the leader it would
+// name. It finds out with a write that changes nothing, which leaves no trace in the log.
+func (h *httpHandler) handleReady(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+
+	err := h.store.Write(func(*kvs.Tx) error { return nil })
+	var notLeader *kvs.NotLeaderError
+	if err != nil && (!errors.As(err, &notLeader) || notLeader.Leader == "") {
+		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 
