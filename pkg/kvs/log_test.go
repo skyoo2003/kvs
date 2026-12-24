@@ -3,6 +3,7 @@ package kvs
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -184,6 +185,41 @@ func TestStoreToleratesTruncatedTail(t *testing.T) {
 	}
 	if _, err := reopened.Get("cut"); !errors.Is(err, ErrKeyNotFound) {
 		t.Fatalf(`Get("cut") error = %v, want %v`, err, ErrKeyNotFound)
+	}
+}
+
+// Damage in the middle drops acknowledged writes, and the startup rewrite must not take the only copy of
+// them along.
+func TestADamagedLogIsKept(t *testing.T) {
+	dir := t.TempDir()
+	store := openTestStore(t, dir)
+	for i := range 100 {
+		if err := store.Put(fmt.Sprintf("key-%03d", i), "value"); err != nil {
+			t.Fatalf("Put() error = %v", err)
+		}
+	}
+	_ = store.Close()
+
+	path := filepath.Join(dir, logName)
+	//nolint:gosec // The path is the test's own temporary directory.
+	damaged, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	at := bytes.Index(damaged, []byte(`"key-010"`))
+	damaged[at] = 'x'
+	//nolint:gosec // As above.
+	if err = os.WriteFile(path, damaged, 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	openTestStore(t, dir)
+	kept, err := filepath.Glob(filepath.Join(dir, damagedName+"*"))
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("kept files = %v, %v, want one", kept, err)
+	}
+	if got, err := os.ReadFile(kept[0]); err != nil || !bytes.Equal(got, damaged) {
+		t.Errorf("the kept file holds %d bytes, %v, want the %d bytes of the log", len(got), err, len(damaged))
 	}
 }
 
