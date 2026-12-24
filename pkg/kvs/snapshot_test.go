@@ -9,6 +9,29 @@ import (
 	"time"
 )
 
+// deltaCodec is mutableCodec for a store that logs changes: a delta is the items added at the end, after
+// the oldest is dropped if there are more than keepItems.
+type deltaCodec struct{ mutableCodec }
+
+const keepItems = 5
+
+func (deltaCodec) ApplyDelta(value interface{}, delta []byte) (interface{}, error) {
+	list, ok := value.(*[]string)
+	if !ok {
+		return nil, ErrUnsupportedValue
+	}
+	appendAndTrim(list, string(delta))
+
+	return list, nil
+}
+
+func appendAndTrim(list *[]string, item string) {
+	*list = append(*list, item)
+	if len(*list) > keepItems {
+		*list = slices.Delete(*list, 0, 1)
+	}
+}
+
 // push appends to the stored list in place, the way the RESP list commands do.
 func push(t *testing.T, store *Store, key, item string) {
 	t.Helper()

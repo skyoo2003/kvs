@@ -46,7 +46,9 @@ at. Reads and writes carry on meanwhile. The old log stays in charge until the n
 a crash part-way through loses nothing, and the disk needs room for both: allow three times what the
 keyspace takes in the log, or 64 MiB plus the keyspace if that is more.
 
-How fast it grows between rewrites depends on the writes. Before kvs compacted while running, four hours of continuous writes over a
+How fast it grows between rewrites depends on the writes. A change to a list, hash, set or sorted set
+costs what changed rather than the whole of it, except for `LREM` and for anything that sets or clears
+an expiry. Before kvs compacted while running, four hours of continuous writes over a
 thousand keys — 1,726,455 of them, so every key was overwritten some seventeen hundred times —
 left an **87MB log for a keyspace that never exceeded a thousand entries**, at **51 bytes per
 write**. That last figure is this workload's, not yours: a record carries the key and the
@@ -216,8 +218,9 @@ recognize — including one written before that file existed. The alternative is
 bytes laid out by another version, which surfaces much later and looks like corruption rather
 than a version mismatch. A build reads the formats before its own that it lists as readable and
 restamps them with its own, so upgrading happens in place; a newer format is refused, so
-downgrading does not, and means moving the directory aside and loading the data again. Format 2,
-which added revisions, reads format 1. During a rolling upgrade an older node cannot install a
+downgrading does not, and means moving the directory aside and loading the data again. Format 2
+added revisions, and format 3 logs a change to a list, hash, set or sorted set instead of the whole of
+it. A build that writes format 3 reads all three. During a rolling upgrade an older node cannot install a
 snapshot from an upgraded one, so replace the nodes one after another rather than leaving a
 cluster mixed. The version covers the Raft store too, so it moves when the consensus library
 changes its own layout.

@@ -85,6 +85,8 @@ func (tx *Tx) Get(key string) (Entry, bool)
 
 func (tx *Tx) Set(key string, entry Entry)
 
+func (tx *Tx) SetDelta(key string, entry Entry, delta func() []byte)
+
 func (tx *Tx) Delete(key string) bool
 
 func (tx *Tx) Flush()
@@ -108,6 +110,12 @@ type Codec interface {
 	Decode(data []byte) (interface{}, error)
 
 	Clone(value interface{}) interface{}
+}
+
+type DeltaCodec interface {
+	Codec
+
+	ApplyDelta(value interface{}, delta []byte) (interface{}, error)
 }
 
 type StringCodec struct{}

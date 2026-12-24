@@ -250,7 +250,7 @@ func TestOpenRefusesADirectoryFromAnotherFormat(t *testing.T) {
 	}
 
 	format := filepath.Join(dir, datadir.FormatName)
-	if err := os.WriteFile(format, []byte("3\n"), 0o600); err != nil {
+	if err := os.WriteFile(format, []byte("4\n"), 0o600); err != nil {
 		t.Fatalf("write format: %v", err)
 	}
 
@@ -263,7 +263,7 @@ func TestOpenRefusesADirectoryFromAnotherFormat(t *testing.T) {
 		t.Errorf("errors.Is(err, datadir.ErrFormat) = false, err = %v", reopenErr)
 	}
 
-	for _, want := range []string{"format 3", "format 2"} {
+	for _, want := range []string{"format 4", "format 3"} {
 		if !strings.Contains(reopenErr.Error(), want) {
 			t.Errorf("message %q does not carry %q", reopenErr.Error(), want)
 		}

@@ -23,15 +23,17 @@ func (c *respConn) cmdSAdd(args [][]byte) error {
 			set = stored
 		}
 
+		var delta respDelta
 		for _, member := range args[2:] {
 			if _, present := set[string(member)]; present {
 				continue
 			}
 			set[string(member)] = struct{}{}
+			delta.Add = append(delta.Add, string(member))
 			added++
 		}
 		if added > 0 {
-			respStoreCollection(tx, string(args[1]), entry, set, len(set))
+			respStoreCollection(tx, string(args[1]), entry, set, len(set), &delta)
 		}
 
 		return nil
@@ -56,14 +58,16 @@ func (c *respConn) cmdSRem(args [][]byte) error {
 			return err
 		}
 
+		var delta respDelta
 		for _, member := range args[2:] {
 			if _, present := set[string(member)]; present {
 				delete(set, string(member))
+				delta.Remove = append(delta.Remove, string(member))
 				removed++
 			}
 		}
 		if removed > 0 {
-			respStoreCollection(tx, string(args[1]), entry, set, len(set))
+			respStoreCollection(tx, string(args[1]), entry, set, len(set), &delta)
 		}
 
 		return nil
@@ -160,7 +164,7 @@ func (c *respConn) cmdSPop(args [][]byte) error {
 		for _, member := range taken {
 			delete(set, member)
 		}
-		respStoreCollection(tx, string(args[1]), entry, set, len(set))
+		respStoreCollection(tx, string(args[1]), entry, set, len(set), &respDelta{Remove: taken})
 
 		return nil
 	}); err != nil {
