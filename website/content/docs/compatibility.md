@@ -65,8 +65,8 @@ without the change showing up in review.
 
 ## What v1 does not cover
 
-**Cluster plumbing on `Store`.** `SetReplicator`, `ReplaceWith`, and `ApplyReplicated` are
-exported so `internal/cluster` can reach them across the package boundary, not for callers
+**Cluster plumbing on `Store`.** `SetReplicator`, `ReplaceWith`, `ApplyReplicated`, and
+`SpeculateBatch` with its `Speculation` are exported so `internal/cluster` can reach them across the package boundary, not for callers
 importing this package. They may change or disappear in a minor release.
 
 **The RESP codec.** It is private under `internal/resp` because it exists so the server can

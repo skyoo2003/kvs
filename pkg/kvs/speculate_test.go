@@ -271,6 +271,75 @@ func TestSpeculateRollsBackOnError(t *testing.T) {
 	}
 }
 
+// A batch is worked out as if each write had landed before the next, and leaves nothing behind.
+func TestSpeculateBatchStacksWritesAndRollsThemAllBack(t *testing.T) {
+	store := newSpeculativeStore(t)
+	if err := store.Put("log", &[]string{"start"}); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+	failure := errors.New("no")
+	push := func(item string, err error) func(tx *Tx) error {
+		return func(tx *Tx) error {
+			entry, _ := tx.Get("log")
+			list, _ := entry.Value.(*[]string)
+			*list = append(*list, item)
+			tx.Set("log", Entry{Value: list})
+
+			return err
+		}
+	}
+
+	results := store.SpeculateBatch([]func(tx *Tx) error{push("a", nil), push("lost", failure), push("b", nil)})
+	if len(results) != 3 || !errors.Is(results[1].Err, failure) {
+		t.Fatalf("SpeculateBatch() = %v, want three results and %v in the middle", results, failure)
+	}
+	if got := stored(t, store, "log"); !slices.Equal(got, []string{"start"}) {
+		t.Fatalf("stored list after the rollback = %v, want [start]", got)
+	}
+
+	for i, want := range map[int][]string{0: {"start", "a"}, 2: {"start", "a", "b"}} {
+		if results[i].Err != nil {
+			t.Fatalf("result %d error = %v", i, results[i].Err)
+		}
+		replica := newSpeculativeStore(t)
+		if _, err := replica.ApplyReplicated(1, results[i].Lines); err != nil {
+			t.Fatalf("ApplyReplicated() error = %v", err)
+		}
+		if got := stored(t, replica, "log"); !slices.Equal(got, want) {
+			t.Errorf("result %d carries %v, want %v", i, got, want)
+		}
+	}
+}
+
+func TestSpeculateBatchStopsAfterAWatchedKey(t *testing.T) {
+	store := newSpeculativeStore(t)
+	if err := store.Put("watched", &[]string{"x"}); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+	watch := store.Watch("watched", "missing")
+	defer watch.Close()
+
+	set := func(key string) func(tx *Tx) error {
+		return func(tx *Tx) error { tx.Set(key, Entry{Value: &[]string{"y"}}); return nil }
+	}
+	tests := map[string]struct {
+		fn   func(tx *Tx) error
+		want int
+	}{
+		"other key":   {fn: set("other"), want: 2},
+		"overwrite":   {fn: set("watched"), want: 1},
+		"create":      {fn: set("missing"), want: 1},
+		"delete":      {fn: func(tx *Tx) error { tx.Delete("watched"); return nil }, want: 1},
+		"flush":       {fn: func(tx *Tx) error { tx.Flush(); return nil }, want: 1},
+		"only a look": {fn: func(tx *Tx) error { tx.Get("watched"); return nil }, want: 2},
+	}
+	for name, tt := range tests {
+		if got := len(store.SpeculateBatch([]func(tx *Tx) error{tt.fn, set("next")})); got != tt.want {
+			t.Errorf("%s: SpeculateBatch() ran %d writes, want %d", name, got, tt.want)
+		}
+	}
+}
+
 // What Speculate produces has to be what ApplyReplicated consumes; otherwise consensus agrees
 // on something no node can apply.
 func TestSpeculateFrameAppliesElsewhere(t *testing.T) {

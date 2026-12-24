@@ -375,40 +375,89 @@ func (s *Store) Revision() int64 {
 // but the effect is only known by running the closure. Speculate is that first half, and
 // ApplyReplicated is the second.
 //
-// ponytail: the store's write lock is held for the whole speculative pass, and the caller will
-// hold it again to apply. Serializing every write around a consensus round is the simplest
-// thing that is correct; pipelining, or applying against a view rather than the live keyspace,
-// is the upgrade path if the throughput ever matters more.
+// The store's write lock is held for the whole speculative pass, and the caller will hold it again to
+// apply.
 func (s *Store) Speculate(fn func(tx *Tx) error) ([][]byte, error) {
+	result := s.SpeculateBatch([]func(tx *Tx) error{fn})[0]
+
+	return result.Lines, result.Err
+}
+
+// Speculation is what one function given to SpeculateBatch would change, or the error it failed with.
+type Speculation struct {
+	Lines [][]byte
+	Err   error
+}
+
+// SpeculateBatch is Speculate for several writes that will be agreed on together: each function sees
+// what the ones before it would change, and all of it is put back at the end. The results hold only if
+// the frames are applied in this order, with none left out and nothing in between.
+//
+// It may run fewer functions than it was given, but always at least the first, and returns one result
+// for each it ran. It stops after a write to a watched key, because a watch learns of a change only
+// when the change is applied: a later function asking its Watch would be told nothing had happened.
+//
+// Exported for internal/cluster to reach across the package boundary, and outside the v1
+// compatibility promise: see website/content/docs/compatibility.md.
+func (s *Store) SpeculateBatch(fns []func(tx *Tx) error) []Speculation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Checked before fn runs rather than inside the Get it would fail in: a speculating Get hands
-	// back a clone, the codec is what clones, and Get has no error to return. One check at the
-	// door means the ones behind it cannot be reached without a codec.
-	if s.codec == nil {
-		return nil, ErrNoCodec
+	results := make([]Speculation, 0, len(fns))
+	var done []*Tx
+	// Deferred, so that a function that panics leaves the keyspace as it was too.
+	defer func() {
+		for _, tx := range slices.Backward(done) {
+			tx.rollback()
+		}
+	}()
+
+	for i, fn := range fns {
+		// Checked before fn runs rather than inside the Get it would fail in: a speculating Get hands
+		// back a clone, the codec is what clones, and Get has no error to return. One check at the
+		// door means the ones behind it cannot be reached without a codec.
+		if s.codec == nil {
+			results = append(results, Speculation{Err: ErrNoCodec})
+
+			continue
+		}
+
+		// The revision is a guess: the cluster numbers the write when it agrees to it, and applying
+		// it stamps that number over this one.
+		tx := &Tx{ReadTx: ReadTx{store: s, now: time.Now()}, rev: s.rev + int64(i) + 1, speculative: true}
+		done = append(done, tx)
+
+		err := fn(tx)
+		var lines frame
+		if err == nil {
+			lines, err = s.encodeFrame(tx.pending)
+		}
+		if err != nil {
+			// Nobody will apply this one, so the functions after it must not see it.
+			tx.rollback()
+			results = append(results, Speculation{Err: err})
+
+			continue
+		}
+
+		results = append(results, Speculation{Lines: lines})
+		if s.watching(tx.pending) {
+			break
+		}
 	}
 
-	// The revision is a guess: the cluster numbers the write when it agrees to it, and applying
-	// it stamps that number over this one.
-	tx := &Tx{ReadTx: ReadTx{store: s, now: time.Now()}, rev: s.rev + 1, speculative: true}
+	return results
+}
 
-	err := fn(tx)
-	if err != nil {
-		tx.rollback()
-
-		return nil, err
+// watching reports whether applying records would mark anyone's watch.
+func (s *Store) watching(records []record) bool {
+	if len(s.watchers) == 0 {
+		return false
 	}
 
-	lines, encodeErr := s.encodeFrame(tx.pending)
-	tx.rollback()
-
-	if encodeErr != nil {
-		return nil, encodeErr
-	}
-
-	return lines, nil
+	return slices.ContainsFunc(records, func(rec record) bool {
+		return rec.Op == opFlush || len(s.watchers[rec.Key]) > 0
+	})
 }
 
 // Snapshot is the whole live keyspace, encoded the same way the log and the replication stream
