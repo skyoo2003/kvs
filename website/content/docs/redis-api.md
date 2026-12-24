@@ -230,6 +230,10 @@ offers `SCRIPT KILL`, which works only because it can still serve a second conne
 the first sits in the interpreter. A stopped script keeps whatever it had already written, the
 way Redis keeps the writes a script made before it failed.
 
+The limit holds inside a pattern match too. One string that `string.rep` or `string.gsub` builds may be
+up to 512 MiB, but the memory of a whole script has no limit, so a script can still use up what the
+machine has. Only give `EVAL` to clients you trust with that.
+
 **A script cannot reach outside the process.** Only the base, `table`, `string`, `math`, and
 `cjson` libraries are open, and `dofile`, `loadfile`, `print`, and `require` are removed along
 with them; `os`, `io`, `debug`, and `package` are never opened. `cmsgpack`, `bit`, and `struct`

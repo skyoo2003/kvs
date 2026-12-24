@@ -317,6 +317,8 @@ func (c *respConn) openScriptAPI(state *lua.LState, keys, argv [][]byte) {
 		state.Call(1, 0)
 	}
 
+	respLimitLuaStrings(state)
+
 	// The base library arrives whole, so its filesystem and stdout parts have to be taken back.
 	for _, name := range []string{"dofile", "loadfile", "print", "module", "require", "newproxy", "collectgarbage"} {
 		state.SetGlobal(name, lua.LNil)
