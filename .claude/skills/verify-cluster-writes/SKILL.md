@@ -57,7 +57,7 @@ must not start to without another guard here. The `enqueue-timeout` mutant shows
 
 ## What is covered
 
-Sync commit: `3fd4aaae865a27c7ee00dda8adbf136acc651a37`
+Sync commit: `ee5abfc759b93532edb509796d98f2bfb5bdce0d`
 
 `check.sh` reads that line and this table, and compares each declaration with the working tree.
 Keep their format.
@@ -106,8 +106,8 @@ A pass says nothing about these.
 2. Change `ClusterWrite.tla` to match the code, before looking at results. One indivisible step in
    the code is one action. If the code now takes a lock for less time, split the action.
    `ClusterWrite.cfg` must describe the code as it is: `ApplyMu` is whether `Write` holds `applyMu`
-   to the end; `EnqueueTimeout` is whether `ApplyLog` can give up on an entry; `Guard` is what stops a stale speculation; `LostIsRefused` is whether
-   `ErrLeadershipLost` becomes `NotLeaderError`.
+   to the end; `EnqueueTimeout` is whether `ApplyLog` can give up on an entry; `Guard` is what stops
+   a stale speculation; `LostIsRefused` is whether `ErrLeadershipLost` becomes `NotLeaderError`.
 3. Run `check.sh` and judge each `DIFFERS` line:
    - `LogsAgree` broken: the model's Raft is wrong. Fix the model.
    - A property broken in the model: follow the steps in the code. If one cannot happen there, fix
