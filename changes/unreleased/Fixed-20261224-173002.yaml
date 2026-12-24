@@ -1,0 +1,5 @@
+kind: Fixed
+body: '"INCRBYFLOAT" and "HINCRBYFLOAT" refuse a result that is infinite or not a number instead of storing it, and infinite scores read "inf" as in Redis.'
+time: 2026-12-24T17:30:02.000000+09:00
+custom:
+  Issue: "306"
