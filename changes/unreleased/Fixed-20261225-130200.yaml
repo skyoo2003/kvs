@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'When kvs cannot read its log to the end, it now keeps the original as `kvs.log.damaged-<time>`. Damage in the middle used to erase every write after it for good.'
+time: 2026-12-25T13:02:00.000000+09:00
+custom:
+  Issue: "316"
