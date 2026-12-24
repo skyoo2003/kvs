@@ -1,0 +1,5 @@
+kind: Changed
+body: 'Adding `--raft-addr` to a directory with single-node data, or dropping it from a cluster''s, is refused. kvs used to start empty without a word.'
+time: 2026-12-25T13:10:00.000000+09:00
+custom:
+  Issue: "324"
