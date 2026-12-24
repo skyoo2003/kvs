@@ -55,6 +55,12 @@ func TestOnlyTheLeaderTakesWrites(t *testing.T) {
 	leader := waitForLeader(t, nodes)
 
 	for _, node := range without(nodes, leader) {
+		// A follower only learns who leads when the leader first contacts it, which can be after
+		// the cluster has admitted it.
+		eventually(t, node.id+" to learn who leads", func() bool {
+			return node.node.LeaderID() == leader.id
+		})
+
 		err := node.store.Put("greeting", "hello")
 		if !errors.Is(err, kvs.ErrNotLeader) {
 			t.Fatalf("Put() on a follower error = %v, want %v", err, kvs.ErrNotLeader)
