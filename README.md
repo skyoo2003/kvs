@@ -1,19 +1,22 @@
 # KVS
 
-A key-value store you can run as a server or import as a Go module.
+KVS is a lightweight key-value store and server written in Go. Import it as a library, or run it
+as a server that existing Redis and Valkey clients can connect to. The server answers a
+[subset of Redis commands](https://skyoo2003.github.io/kvs/docs/redis-api/), not all of them,
+and serves the same keyspace over HTTP and gRPC.
 
 [![CI](https://github.com/skyoo2003/kvs/actions/workflows/ci.yaml/badge.svg)](https://github.com/skyoo2003/kvs/actions/workflows/ci.yaml) [![Go Reference](https://pkg.go.dev/badge/github.com/skyoo2003/kvs/pkg/kvs.svg)](https://pkg.go.dev/github.com/skyoo2003/kvs/pkg/kvs) [![Go Report Card](https://goreportcard.com/badge/github.com/skyoo2003/kvs)](https://goreportcard.com/report/github.com/skyoo2003/kvs)
 
 ## Features
 
-- **In-memory key-value store** — thread-safe `Store` with `Get`, `Put`, `Delete`
+- **Key-value store** — thread-safe `Store` with `Get`, `Put`, `Delete`; in memory unless given a data directory
 - **HTTP server** — JSON REST API at `/v1/keys/{key}` with health check at `/healthz`
 - **gRPC server** — protobuf-based KV service with gRPC health checking
-- **Redis/Valkey API** — RESP2 server on `127.0.0.1:6379`, so `redis-cli` and `go-redis` connect directly
+- **Redis/Valkey API** — RESP2 server on `127.0.0.1:6379`, so `redis-cli` and `go-redis` connect directly; streams, blocking commands, and ACLs are not implemented
 - **Durability** — `--data-dir` appends every change to a log and replays it at startup, so the keyspace survives a restart
 - **Clustering** — `--raft-addr` joins a Raft cluster, so losing the leader costs an election rather than a person
 - **Cobra/Viper CLI** — `serve` command with configurable listen addresses
-- **Library** — import `github.com/skyoo2003/kvs/pkg/kvs` in Go programs
+- **Library** — import `github.com/skyoo2003/kvs/pkg/kvs` in Go programs for the store itself; the servers and clustering come with the `kvs` binary
 - **Docker** — container images published to `ghcr.io/skyoo2003/kvs`
 
 ## Installation
