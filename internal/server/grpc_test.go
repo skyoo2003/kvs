@@ -166,3 +166,17 @@ func closeClientConn(t *testing.T, conn *grpc.ClientConn) {
 		t.Fatalf("conn.Close() error = %v", err)
 	}
 }
+
+func TestGRPCServerNamesABinaryValue(t *testing.T) {
+	store := kvs.NewStore()
+	if err := store.Put("binary", "\xff\xfe"); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+	conn := dialBufconn(t, store)
+	defer closeClientConn(t, conn)
+
+	_, err := kvsv1.NewKVStoreClient(conn).Get(t.Context(), &kvsv1.GetRequest{Key: "binary"})
+	if got := status.Convert(err); got.Code() != codes.Internal || got.Message() != errNotUTF8 {
+		t.Fatalf("Get() error = %v, want Internal with %q", err, errNotUTF8)
+	}
+}

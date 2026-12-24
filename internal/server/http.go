@@ -1,14 +1,20 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
+
+// errNotUTF8 is what HTTP and gRPC say about a value only RESP can carry. Both send text, so they
+// refuse the read instead of answering with altered bytes.
+const errNotUTF8 = "stored value is not valid UTF-8: read it over the Redis API"
 
 type httpHandler struct {
 	store *kvs.Store
@@ -55,6 +61,11 @@ func (h *httpHandler) handleKey(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "key is required")
 		return
 	}
+	// JSON cannot carry such a key, so the reply would name a different one.
+	if !utf8.ValidString(key) {
+		writeJSONError(w, http.StatusBadRequest, "key is not valid UTF-8")
+		return
+	}
 
 	switch r.Method {
 	case http.MethodGet:
@@ -86,6 +97,11 @@ func (h *httpHandler) handleGet(w http.ResponseWriter, key string) {
 		return
 	}
 
+	if !utf8.ValidString(stringValue) {
+		writeJSONError(w, http.StatusInternalServerError, errNotUTF8)
+		return
+	}
+
 	writeJSON(w, http.StatusOK, getResponse{Key: key, Value: stringValue})
 }
 
@@ -93,8 +109,19 @@ func (h *httpHandler) handlePut(w http.ResponseWriter, r *http.Request, key stri
 	defer func() {
 		_ = r.Body.Close()
 	}()
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	// The decoder would replace the bad bytes and store something the client never sent.
+	if !utf8.Valid(body) {
+		writeJSONError(w, http.StatusBadRequest, "request body is not valid UTF-8")
+		return
+	}
+
 	var req putRequest
-	decoder := json.NewDecoder(r.Body)
+	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid request body")
