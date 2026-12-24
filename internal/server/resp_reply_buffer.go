@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"errors"
-	"io"
 
 	"github.com/skyoo2003/kvs/internal/resp"
 )
@@ -47,8 +46,6 @@ func (b *respReplyBuffer) Reset() {
 // respStopWhenOver fails the write that takes its buffer over the budget, for a reply that can be
 // abandoned half way.
 type respStopWhenOver struct{ buffer *respReplyBuffer }
-
-var _ io.Writer = respStopWhenOver{}
 
 func (w respStopWhenOver) Write(p []byte) (int, error) {
 	n, err := w.buffer.Write(p)
