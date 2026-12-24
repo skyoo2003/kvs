@@ -218,7 +218,9 @@ recognize — including one written before that file existed. The alternative is
 bytes laid out by another version, which surfaces much later and looks like corruption rather
 than a version mismatch. A build reads the formats before its own that it lists as readable and
 restamps them with its own, so upgrading happens in place; a newer format is refused, so
-downgrading does not, and means moving the directory aside and loading the data again. Format 2
+downgrading does not, and means moving the directory aside and loading the data again. To be able to
+go back, stop kvs and copy the directory before you upgrade. In a cluster, stop every node before you
+copy any, and put all the copies back together. Whatever is written after the upgrade is not in them. Format 2
 added revisions, and format 3 logs a change to a list, hash, set or sorted set instead of the whole of
 it. A build that writes format 3 reads all three. During a rolling upgrade an older node cannot install a
 snapshot from an upgraded one, so replace the nodes one after another rather than leaving a

@@ -142,7 +142,7 @@ Point v1 at a directory written in a format it does not know and it refuses to s
 rather than replaying bytes it does not understand:
 
 ```
-open data dir /var/lib/kvs: /var/lib/kvs is format 999 and this build understands format 2.
+open data dir /var/lib/kvs: /var/lib/kvs is format 999 and this build understands format 3.
 kvs does not convert between them: run the version that wrote it, or move the directory aside
 and load the data again.
 ```
