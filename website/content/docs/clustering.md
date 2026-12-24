@@ -185,6 +185,10 @@ it out in, and a node skips one that was logged in a later term, because another
 taken writes in between. A node from before this change ignores that record and applies the write, so
 in a cluster left mixed the nodes could disagree about such a write.
 
+**A node that cannot apply a write stops.** If the cluster agreed on a write that one node cannot carry
+out, because a newer version wrote it, for example, that node exits and says so instead of going on with
+different data. It stops at the same write every time until it is upgraded.
+
 **Publish/subscribe does not cross nodes.** `PUBLISH` reaches the subscribers connected to that
 one node. Channels are not keyspace, so they are not replicated, and a `PUBLISH` on the leader
 returns `0` while a subscriber sits on a follower. Point publishers and subscribers at the same
