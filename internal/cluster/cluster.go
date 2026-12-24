@@ -7,18 +7,21 @@
 package cluster
 
 import (
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"iter"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/go-hclog"
@@ -86,7 +89,8 @@ func (c Config) logOutput() io.Writer {
 type Node struct {
 	raft      *raft.Raft
 	store     *kvs.Store
-	transport *raft.NetworkTransport
+	transport *guardedTransport
+	identity  *identity
 	logs      *raftboltdb.BoltStore
 	// id is this node's own identity, kept so that it can leave itself out when counting the
 	// others.
@@ -107,6 +111,11 @@ type Node struct {
 	// Only one node leads a term, so nothing can get ahead of the store again until the term
 	// changes. Guarded by applyMu.
 	caughtUpTerm uint64
+	// strayTerm is a term this node led before it learned that it belongs to somebody else's cluster. It
+	// takes no writes in that term, as they would be lost. Guarded by applyMu.
+	strayTerm uint64
+	// warned is set once a message from another cluster has been logged.
+	warned atomic.Bool
 }
 
 // Start brings this node up and, if asked, starts a new cluster around it.
@@ -129,24 +138,33 @@ func Start(cfg Config, store *kvs.Store) (*Node, error) {
 
 	output := cfg.logOutput()
 
-	transport, err := raft.NewTCPTransport(cfg.RaftAddr, advertise, transportPool, transportTimeout, output)
+	inner, err := raft.NewTCPTransport(cfg.RaftAddr, advertise, transportPool, transportTimeout, output)
 	if err != nil {
 		return nil, fmt.Errorf("listen raft %s: %w", cfg.RaftAddr, err)
 	}
 
 	snapshots, err := raft.NewFileSnapshotStore(dir, snapshotsRetained, output)
 	if err != nil {
-		_ = transport.Close()
+		_ = inner.Close()
 
 		return nil, fmt.Errorf("open raft snapshots: %w", err)
 	}
 
 	logs, err := raftboltdb.NewBoltStore(filepath.Join(dir, "raft.db"))
 	if err != nil {
-		_ = transport.Close()
+		_ = inner.Close()
 
 		return nil, fmt.Errorf("open raft log: %w", err)
 	}
+
+	id, err := loadIdentity(logs)
+	if err != nil {
+		_ = logs.Close()
+		_ = inner.Close()
+
+		return nil, err
+	}
+	transport := newGuardedTransport(inner, id)
 
 	config := raft.DefaultConfig()
 	config.LocalID = raft.ServerID(cfg.NodeID)
@@ -154,7 +172,7 @@ func Start(cfg Config, store *kvs.Store) (*Node, error) {
 	config.BatchApplyCh = true
 	config.Logger = hclog.New(&hclog.LoggerOptions{Name: "raft", Output: output, Level: hclog.Warn})
 
-	consensus, err := raft.NewRaft(config, &fsm{store: store}, logs, logs, snapshots, transport)
+	consensus, err := raft.NewRaft(config, &fsm{store: store, identity: id}, logs, logs, snapshots, transport)
 	if err != nil {
 		_ = logs.Close()
 		_ = transport.Close()
@@ -162,7 +180,10 @@ func Start(cfg Config, store *kvs.Store) (*Node, error) {
 		return nil, fmt.Errorf("start raft: %w", err)
 	}
 
-	node := &Node{raft: consensus, store: store, transport: transport, logs: logs, id: cfg.NodeID}
+	node := &Node{
+		raft: consensus, store: store, transport: transport, identity: id, logs: logs, id: cfg.NodeID,
+	}
+	transport.guard(node.admit)
 
 	if err := node.bootstrapIfAsked(cfg, config.LocalID, logs, snapshots); err != nil {
 		_ = node.Close()
@@ -199,6 +220,8 @@ func (n *Node) bootstrapIfAsked(
 		return nil
 	}
 
+	log.Printf("kvs: %s holds no cluster yet, so %s starts a new one. If it was in a cluster and lost its disk, "+
+		"stop it now and start it with --join", cfg.DataDir, cfg.NodeID)
 	future := n.raft.BootstrapCluster(raft.Configuration{Servers: []raft.Server{{
 		ID:      id,
 		Address: n.transport.LocalAddr(),
@@ -294,8 +317,46 @@ func (n *Node) readyToLead() error {
 	if n.raft.State() != raft.Leader {
 		return &kvs.NotLeaderError{Leader: n.LeaderID()}
 	}
+	if n.strayTerm != 0 && n.raft.CurrentTerm() == n.strayTerm {
+		return &kvs.NotLeaderError{}
+	}
 
 	return n.catchUp()
+}
+
+// admit decides whether Raft gets to see a message from a node of the given cluster. A node from before
+// there were ids sends none, and is let in so that a cluster can be upgraded one node at a time.
+func (n *Node) admit(cluster string) error {
+	own := n.identity.get()
+	if own == "" && cluster != "" {
+		// Not during a batch, which is worked out in the belief that this node leads.
+		n.applyMu.Lock()
+		if n.raft.State() == raft.Leader {
+			n.strayTerm = n.raft.CurrentTerm()
+		}
+		err := n.identity.adopt(cluster)
+		n.applyMu.Unlock()
+		if err != nil {
+			return err
+		}
+		own = n.identity.get()
+	}
+	if cluster == "" || cluster == own {
+		return nil
+	}
+
+	if n.warned.CompareAndSwap(false, true) {
+		log.Printf("kvs: %s is in cluster %s and refuses messages from cluster %s, which has a node at the same "+
+			"address or lost one there. If this node lost its disk, stop it, empty its data directory and start "+
+			"it with --join", n.id, own, cluster)
+	}
+
+	return fmt.Errorf("%s is in cluster %s, not in %s", n.id, own, cluster)
+}
+
+// ClusterID is the id of the cluster this node is in. It is empty until the node has learned it.
+func (n *Node) ClusterID() string {
+	return n.identity.get()
 }
 
 // propose works out the batch, hands Raft one entry for each write that changes something, waits for
@@ -392,8 +453,12 @@ func (n *Node) catchUp() error {
 		return nil
 	}
 
-	if err := n.raft.Barrier(applyTimeout).Error(); err != nil {
-		// Nothing has been proposed yet, so losing the leadership here really is a refusal.
+	err := n.raft.Barrier(applyTimeout).Error()
+	if err == nil && n.identity.get() == "" {
+		err = n.proposeIdentity(term)
+	}
+	if err != nil {
+		// No write has been proposed yet, so losing the leadership here really is a refusal.
 		if errors.Is(err, raft.ErrLeadershipLost) || errors.Is(err, raft.ErrNotLeader) {
 			return &kvs.NotLeaderError{Leader: n.LeaderID()}
 		}
@@ -406,11 +471,35 @@ func (n *Node) catchUp() error {
 	return nil
 }
 
+// proposeIdentity gives the cluster an id. It is agreed on like a write, so that every node ends up with
+// the same one whoever leads next. The entry is an empty write to a node from before there were ids.
+func (n *Node) proposeIdentity(term uint64) error {
+	future := n.raft.ApplyLog(raft.Log{
+		Data:       []byte("[]"),
+		Extensions: append(binary.BigEndian.AppendUint64(nil, term), rand.Text()...),
+	}, applyTimeout)
+	if err := future.Error(); err != nil {
+		return err
+	}
+	err, _ := future.Response().(error)
+
+	return err
+}
+
 // Join adds another node as a voting member. Only the leader can, so a node that is asked and is
-// not the leader says where to go instead.
-func (n *Node) Join(id, addr string) error {
-	if n.raft.State() != raft.Leader {
-		return &kvs.NotLeaderError{Leader: n.LeaderID()}
+// not the leader says where to go instead. cluster is the one the node says it is in, or empty if it is
+// new or does not know.
+func (n *Node) Join(id, addr, cluster string) error {
+	// Ready to lead, and not just leading, because that is when this node knows its own cluster.
+	n.applyMu.Lock()
+	err := n.readyToLead()
+	n.applyMu.Unlock()
+	if err != nil {
+		return err
+	}
+	if own := n.identity.get(); cluster != "" && cluster != own {
+		return fmt.Errorf("node id %s is in cluster %s and this is cluster %s: one of the two was started by a "+
+			"node that lost its disk, which has to be stopped, emptied and started with --join", id, cluster, own)
 	}
 
 	members := n.raft.GetConfiguration()
@@ -537,13 +626,23 @@ func (n *Node) Close() error {
 // fsm is the store seen the way Raft needs to see it. The three methods it has to provide are
 // the three the store already grew for its own log and for replication.
 type fsm struct {
-	store *kvs.Store
+	store    *kvs.Store
+	identity *identity
 }
 
 func (f *fsm) Apply(entry *raft.Log) interface{} {
 	// Entries written before kvs recorded the term carry none and are applied as they always were.
 	if len(entry.Extensions) == 8 && binary.BigEndian.Uint64(entry.Extensions) != entry.Term {
 		return errStaleTerm
+	}
+
+	// Only proposeIdentity puts more than the term there.
+	if len(entry.Extensions) > 8 {
+		if err := f.identity.adopt(string(entry.Extensions[8:])); err != nil {
+			return err
+		}
+
+		return f.store.Revision()
 	}
 
 	var lines [][]byte
