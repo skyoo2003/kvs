@@ -15,6 +15,7 @@ import (
 
 	"github.com/hashicorp/raft"
 
+	"github.com/skyoo2003/kvs/internal/testport"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
 
@@ -644,7 +645,7 @@ func startCluster(t testing.TB, size int) []*testNode {
 	for i := range size {
 		node := &testNode{
 			id:       "node-" + strconv.Itoa(i),
-			raftAddr: reserveAddr(t),
+			raftAddr: testport.Addr(t),
 			dir:      filepath.Join(t.TempDir(), "node-"+strconv.Itoa(i)),
 		}
 		node.start(t, i == 0)
@@ -767,25 +768,6 @@ func without(nodes []*testNode, excluded *testNode) []*testNode {
 	return rest
 }
 
-// reserveAddr picks a free port and lets go of it, so Raft can bind it and a restarted node can
-// bind it again.
-func reserveAddr(t testing.TB) string {
-	t.Helper()
-
-	var lc net.ListenConfig
-	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("Listen() error = %v", err)
-	}
-	addr := listener.Addr().String()
-
-	if err := listener.Close(); err != nil {
-		t.Fatalf("Close() error = %v", err)
-	}
-
-	return addr
-}
-
 // eventually waits for consensus to settle. Elections take as long as they take, so polling is
 // the only honest way to wait for one.
 func eventually(t testing.TB, what string, check func() bool) {
@@ -836,7 +818,7 @@ func TestJoinRefusesATakenIDAtAnotherAddress(t *testing.T) {
 	leader := waitForLeader(t, nodes)
 
 	for _, node := range nodes {
-		if err := leader.node.Join(node.id, reserveAddr(t)); err == nil {
+		if err := leader.node.Join(node.id, testport.Addr(t)); err == nil {
 			t.Errorf("Join(%s) at another address error = nil, want a refusal", node.id)
 		}
 		if err := leader.node.Join(node.id, node.raftAddr); err != nil {
@@ -868,7 +850,7 @@ func TestLeaveStopsCountingADeadNode(t *testing.T) {
 		t.Fatalf("Leave() error = %v", err)
 	}
 
-	replacement := &testNode{id: "node-3", raftAddr: reserveAddr(t), dir: filepath.Join(t.TempDir(), "node-3")}
+	replacement := &testNode{id: "node-3", raftAddr: testport.Addr(t), dir: filepath.Join(t.TempDir(), "node-3")}
 	replacement.start(t, false)
 	if err := leader.node.Join(replacement.id, replacement.raftAddr); err != nil {
 		t.Fatalf("Join() error = %v", err)
