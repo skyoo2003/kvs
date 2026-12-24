@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/skyoo2003/kvs/api/kvsv1"
+	"github.com/skyoo2003/kvs/internal/testport"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
 
@@ -82,15 +83,7 @@ func TestRunListenersSharesStoreAcrossHTTPAndGRPC(t *testing.T) {
 }
 
 func TestRunClosesHTTPListenerWhenGRPCListenFails(t *testing.T) {
-	httpListener, err := newTestListener(t)
-	if err != nil {
-		t.Fatalf("net.Listen(http) error = %v", err)
-	}
-	httpAddr := httpListener.Addr().String()
-	closeErr := httpListener.Close()
-	if closeErr != nil {
-		t.Fatalf("httpListener.Close() error = %v", closeErr)
-	}
+	httpAddr := testport.Addr(t)
 
 	grpcListener, err := newTestListener(t)
 	if err != nil {

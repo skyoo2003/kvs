@@ -1,13 +1,13 @@
 package server
 
 import (
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/skyoo2003/kvs/internal/datadir"
+	"github.com/skyoo2003/kvs/internal/testport"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
 
@@ -23,7 +23,7 @@ func TestNamesNoHost(t *testing.T) {
 }
 
 func TestClusterRefusesAnIDEveryNodeWouldShare(t *testing.T) {
-	cfg := Config{NodeID: ":6379", DataDir: t.TempDir(), RaftAddr: freeAddr(t)}
+	cfg := Config{NodeID: ":6379", DataDir: t.TempDir(), RaftAddr: testport.Addr(t)}
 
 	node, err := startCluster(t.Context(), cfg, kvs.NewStore())
 	if err == nil {
@@ -40,7 +40,7 @@ func TestClusterRefusesAnIDEveryNodeWouldShare(t *testing.T) {
 
 // The id is in the Raft state, so refusing a node that already has some would strand its data.
 func TestClusterKeepsAnExistingNodeWithASharedID(t *testing.T) {
-	cfg := Config{NodeID: "node-a", DataDir: t.TempDir(), RaftAddr: freeAddr(t)}
+	cfg := Config{NodeID: "node-a", DataDir: t.TempDir(), RaftAddr: testport.Addr(t)}
 
 	for _, id := range []string{"node-a", ":6379"} {
 		cfg.NodeID = id
@@ -52,17 +52,4 @@ func TestClusterKeepsAnExistingNodeWithASharedID(t *testing.T) {
 			t.Fatalf("Close() error = %v", err)
 		}
 	}
-}
-
-func freeAddr(t *testing.T) string {
-	t.Helper()
-
-	var lc net.ListenConfig
-	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("Listen() error = %v", err)
-	}
-	defer func() { _ = listener.Close() }()
-
-	return listener.Addr().String()
 }
