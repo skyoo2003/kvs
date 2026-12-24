@@ -1,0 +1,5 @@
+kind: Fixed
+body: A new cluster node whose id names no host, such as ":6379", is refused at startup, and "KVS.JOIN" refuses an id already in use at another address.
+time: 2026-12-24T14:33:24.000000+09:00
+custom:
+  Issue: "291"
