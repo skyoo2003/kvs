@@ -72,11 +72,14 @@ All errors return a JSON body:
 
 | Status | Description |
 |--------|-------------|
-| `400` | Key is missing or request body is invalid |
+| `400` | Key is missing, request body is invalid, or either is not valid UTF-8 |
 | `404` | Key not found |
 | `405` | Method not allowed |
 | `409` | This node is in a cluster and is not the leader, so it cannot take the write |
-| `500` | Internal server error. In a cluster, a write may still have been applied |
+| `500` | Internal server error, or the stored value is not a string or not valid UTF-8. In a cluster, a write may still have been applied |
+
+JSON carries text, so a binary value written over the [Redis API](../redis-api/) has to be read
+over it too. gRPC refuses one the same way, with `INTERNAL`.
 
 A `409` names the leader in its message, so a client can be pointed at the node that will take
 the write:

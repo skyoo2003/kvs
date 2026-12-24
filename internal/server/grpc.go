@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"unicode/utf8"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -52,6 +53,10 @@ func (s *kvStoreServer) Get(_ context.Context, req *kvsv1.GetRequest) (*kvsv1.Ge
 	stringValue, ok := value.(string)
 	if !ok {
 		return nil, status.Error(codes.Internal, "stored value is not a string")
+	}
+
+	if !utf8.ValidString(stringValue) {
+		return nil, status.Error(codes.Internal, errNotUTF8)
 	}
 
 	return &kvsv1.GetResponse{Key: req.GetKey(), Value: stringValue}, nil
