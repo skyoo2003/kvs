@@ -15,6 +15,7 @@ import (
 
 	lua "github.com/yuin/gopher-lua"
 
+	"github.com/skyoo2003/kvs/internal/bytetext"
 	"github.com/skyoo2003/kvs/internal/resp"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
@@ -608,7 +609,7 @@ func respCJSONTable(state *lua.LState) *lua.LTable {
 
 func respLuaJSONDecode(state *lua.LState) int {
 	var decoded any
-	if err := json.Unmarshal([]byte(state.CheckString(1)), &decoded); err != nil {
+	if err := json.Unmarshal([]byte(bytetext.Escape(state.CheckString(1))), &decoded); err != nil {
 		state.RaiseError("cjson: %s", err.Error())
 	}
 	state.Push(respJSONToLua(state, decoded))
@@ -620,11 +621,9 @@ func respLuaJSONEncode(state *lua.LState) int {
 	value, err := respLuaToJSON(state.CheckAny(1), 0)
 	if err == nil {
 		var encoded []byte
-		// ponytail: encoding/json replaces a byte sequence that is not UTF-8 with U+FFFD, where
-		// cjson passes it through. A script encoding a binary value gets the replacement; hand the
-		// value to the client and encode it there if that matters.
 		if encoded, err = json.Marshal(value); err == nil {
-			state.Push(lua.LString(encoded))
+			// The strings in it were escaped so that bytes that are not UTF-8 pass through, as in cjson.
+			state.Push(lua.LString(bytetext.Unescape(string(encoded))))
 
 			return 1
 		}
@@ -643,7 +642,7 @@ func respJSONToLua(state *lua.LState, value any) lua.LValue {
 	case float64:
 		return lua.LNumber(typed)
 	case string:
-		return lua.LString(typed)
+		return lua.LString(bytetext.Unescape(typed))
 	case []any:
 		table := state.NewTable()
 		for _, item := range typed {
@@ -654,7 +653,7 @@ func respJSONToLua(state *lua.LState, value any) lua.LValue {
 	case map[string]any:
 		table := state.NewTable()
 		for key, item := range typed {
-			table.RawSetString(key, respJSONToLua(state, item))
+			table.RawSetString(bytetext.Unescape(key), respJSONToLua(state, item))
 		}
 
 		return table
@@ -680,7 +679,7 @@ func respLuaToJSON(value lua.LValue, depth int) (any, error) {
 	case lua.LNumber:
 		return float64(typed), nil
 	case lua.LString:
-		return string(typed), nil
+		return bytetext.Escape(string(typed)), nil
 	case *lua.LTable:
 		return respLuaTableToJSON(typed, depth)
 	case *lua.LUserData:
@@ -722,7 +721,7 @@ func respLuaTableToJSON(table *lua.LTable, depth int) (any, error) {
 
 		var converted any
 		if converted, err = respLuaToJSON(item, depth+1); err == nil {
-			object[key.String()] = converted
+			object[bytetext.Escape(key.String())] = converted
 		}
 	})
 

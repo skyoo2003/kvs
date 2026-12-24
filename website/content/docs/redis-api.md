@@ -242,8 +242,7 @@ commands.
 encodes as an array and anything else, an empty table included, as an object; a JSON null
 decodes to `cjson.null` rather than to nil, so it neither ends the array it sits in nor drops
 the key it is under. A value with no JSON spelling, a function or a table holding itself, is an
-error rather than a wrong answer. A string that is not valid UTF-8 is encoded with the
-replacement character, where Redis passes the bytes through unchanged.
+error rather than a wrong answer. Bytes that are not valid UTF-8 pass through both unchanged.
 
 The script cache holds up to **16 MiB**. Past that `EVAL` still runs the script and only skips
 caching it, which costs the client the `EVALSHA` shortcut rather than the command, while

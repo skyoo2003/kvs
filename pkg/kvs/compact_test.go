@@ -226,3 +226,75 @@ func TestSetDeltaWithANewExpiryKeepsIt(t *testing.T) {
 		t.Fatalf("Read() error = %v", err)
 	}
 }
+
+// pickyCodec cannot encode a list that holds unsupported.
+type pickyCodec struct{ deltaCodec }
+
+const unsupported = "unsupported"
+
+func (c pickyCodec) Encode(value interface{}) ([]byte, error) {
+	if list, ok := value.(*[]string); !ok || slices.Contains(*list, unsupported) {
+		return nil, ErrUnsupportedValue
+	}
+
+	return c.deltaCodec.Encode(value)
+}
+
+// A write the log could not take leaves the log behind memory on that key, so what comes next must not
+// be logged as a change to what is there. The same goes for one that panicked half way.
+func TestAChangeAfterOneTheLogMissedIsLoggedWhole(t *testing.T) {
+	misses := map[string]func(tx *Tx) error{
+		"refused": func(tx *Tx) error {
+			tx.Set("list", Entry{Value: &[]string{unsupported}})
+
+			return nil
+		},
+		"panicked": func(tx *Tx) error {
+			tx.Set("list", Entry{Value: &[]string{"a"}})
+			panic("half way")
+		},
+	}
+	for name, miss := range misses {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			store := openCodecStore(t, dir, 1<<20, pickyCodec{})
+			func() {
+				defer func() { _ = recover() }()
+				if err := store.Write(miss); err == nil {
+					t.Error("Write() error = nil, want a refusal")
+				}
+			}()
+
+			if err := store.Write(func(tx *Tx) error {
+				entry, _ := tx.Get("list")
+				*entry.Value.(*[]string) = []string{"a", "b"}
+				tx.SetDelta("list", entry, func() []byte { return []byte("b") })
+
+				return nil
+			}); err != nil {
+				t.Fatalf("Write() error = %v", err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatalf("Close() error = %v", err)
+			}
+
+			got := stored(t, openCodecStore(t, dir, 1<<20, pickyCodec{}), "list")
+			if want := []string{"a", "b"}; !slices.Equal(got, want) {
+				t.Errorf("after a restart = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestPutThatTheLogRefusesChangesNothing(t *testing.T) {
+	store := openTestStore(t, t.TempDir())
+	if err := store.Put("key", "before"); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+	if err := store.Put("key", 1); !errors.Is(err, ErrUnsupportedValue) {
+		t.Fatalf("Put() error = %v, want %v", err, ErrUnsupportedValue)
+	}
+	if got, err := store.Get("key"); err != nil || got != "before" {
+		t.Errorf("Get() = %v, %v, want the value from before", got, err)
+	}
+}

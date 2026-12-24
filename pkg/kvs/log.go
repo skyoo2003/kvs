@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/skyoo2003/kvs/internal/bytetext"
 	"github.com/skyoo2003/kvs/internal/datadir"
 )
 
@@ -110,7 +111,8 @@ var errClosing = errors.New("the log is closing")
 // its transaction, and a rev record the store's own. Zero marks a record written before kvs kept
 // revisions.
 type record struct {
-	Op        string    `json:"op"`
+	Op string `json:"op"`
+	// Key is escaped in the encoded form, and restore is what puts it back.
 	Key       string    `json:"key,omitempty"`
 	Value     []byte    `json:"value,omitempty"`
 	ExpiresAt time.Time `json:"expires_at,omitzero"`
@@ -142,7 +144,10 @@ func encodeRecord(rec *record, codec Codec) ([]byte, error) {
 		rec.Value = value
 	}
 
-	line, err := json.Marshal(rec)
+	stored := *rec
+	stored.Key = bytetext.Escape(rec.Key)
+
+	line, err := json.Marshal(stored)
 	if err != nil {
 		return nil, fmt.Errorf("encode record %q: %w", rec.Key, err)
 	}

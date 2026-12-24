@@ -118,6 +118,11 @@ func TestRESPEvalEncodesJSON(t *testing.T) {
 
 	client.t = t
 
+	// Bytes that are not UTF-8 pass through both ways, as they do in cjson.
+	client.do("$6"+respCRLF+"[\"a\xff\"]"+respCRLF, respCmdEval, "return cjson.encode({ARGV[1]})", "0", "a\xff")
+	client.do("$7"+respCRLF+"{\"\xfe\":1}"+respCRLF, respCmdEval, "return cjson.encode({[ARGV[1]]=1})", "0", "\xfe")
+	client.do("$2"+respCRLF+"\xff\xfe"+respCRLF, respCmdEval, "return cjson.decode(ARGV[1])[1]", "0", "[\"\xff\xfe\"]")
+
 	// The value a script reads is the one a client wrote, which is the whole point of having it.
 	client.do("+OK"+respCRLF, "SET", "doc", `{"n":41}`)
 	client.do(":42"+respCRLF, respCmdEval, "return cjson.decode(redis.call('GET',KEYS[1])).n + 1", "1", "doc")
