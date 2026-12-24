@@ -104,23 +104,33 @@ func NewStore() *Store {
 // left there. Values are persisted through codec, and a nil codec means StringCodec.
 //
 // Close releases the log. A Store that is never closed leaves its last writes flushed but the
-// file handle open.
+// file handle open. Until one of the two happens nothing else can open dir, in this process or another.
 func Open(dir string, codec Codec) (*Store, error) {
 	if codec == nil {
 		codec = StringCodec{}
 	}
 
+	lock, err := datadir.Lock(dir)
+	if err != nil {
+		return nil, err
+	}
+
 	// Before anything is read: a directory written by a version whose format this build does
 	// not know has to stop here, where the reason can still be explained, rather than during
 	// the replay where it would look like corruption.
-	if err := datadir.Ensure(dir); err != nil {
+	if err = datadir.Ensure(dir); err != nil {
+		_ = lock.Close()
+
 		return nil, err
 	}
 
 	lg, err := openLog(dir)
 	if err != nil {
+		_ = lock.Close()
+
 		return nil, err
 	}
+	lg.lock = lock
 
 	// The log is attached to the store only after the replay and the rewrite below, so
 	// neither of them records what it is in the middle of reading back.
