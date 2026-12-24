@@ -18,6 +18,9 @@ const (
 	// no second way to authenticate.
 	respCmdJoin = "KVS.JOIN"
 
+	// respCmdLeave asks the leader to drop a node that is not coming back: KVS.LEAVE <node-id>.
+	respCmdLeave = "KVS.LEAVE"
+
 	// respJoinRetry is how long a starting node waits before asking again. A cluster that has
 	// not elected anyone yet is the usual reason to be turned away.
 	respJoinRetry = time.Second
@@ -28,6 +31,7 @@ const (
 // keeps the dependency pointing one way.
 type clusterNode interface {
 	Join(id, addr string) error
+	Leave(id string) error
 	LeaderID() string
 	IsLeader() bool
 	Peers() int
@@ -35,17 +39,34 @@ type clusterNode interface {
 
 func respClusterCommands() map[string]respCommand {
 	return map[string]respCommand{
-		respCmdJoin: {run: (*respConn).cmdJoin, minArgs: 3, maxArgs: 3},
+		respCmdJoin:  {run: (*respConn).cmdJoin, minArgs: 3, maxArgs: 3},
+		respCmdLeave: {run: (*respConn).cmdLeave, minArgs: 2, maxArgs: 2},
 	}
 }
 
 func (c *respConn) cmdJoin(args [][]byte) error {
+	return c.changeMembership(func(node clusterNode) error {
+		return node.Join(string(args[1]), string(args[2]))
+	})
+}
+
+func (c *respConn) cmdLeave(args [][]byte) error {
+	return c.changeMembership(func(node clusterNode) error {
+		return node.Leave(string(args[1]))
+	})
+}
+
+func (c *respConn) changeMembership(change func(node clusterNode) error) error {
 	if c.server.cluster == nil {
 		return c.writer.WriteError("ERR this node is not running in a cluster")
 	}
 
-	if err := c.server.cluster.Join(string(args[1]), string(args[2])); err != nil {
+	err := change(c.server.cluster)
+	switch {
+	case errors.Is(err, kvs.ErrNotLeader):
 		return c.writeFailure(err)
+	case err != nil:
+		return c.writer.WriteError("ERR " + err.Error())
 	}
 
 	return c.writer.WriteSimple("OK")

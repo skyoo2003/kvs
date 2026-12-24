@@ -621,3 +621,47 @@ func TestJoinRefusesATakenIDAtAnotherAddress(t *testing.T) {
 	}
 	nodes[1].mustEventuallyHold(t, "after", "refusal")
 }
+
+// Replacing a dead node has to bring the majority back down with it, or the cluster stops at the next
+// failure with half of its nodes still running.
+func TestLeaveStopsCountingADeadNode(t *testing.T) {
+	nodes := startCluster(t, 3)
+	leader := waitForLeader(t, nodes)
+	others := without(nodes, leader)
+
+	others[0].stop(t)
+	if err := leader.node.Leave(others[0].id); err != nil {
+		t.Fatalf("Leave() error = %v", err)
+	}
+
+	replacement := &testNode{id: "node-3", raftAddr: reserveAddr(t), dir: filepath.Join(t.TempDir(), "node-3")}
+	replacement.start(t, false)
+	if err := leader.node.Join(replacement.id, replacement.raftAddr); err != nil {
+		t.Fatalf("Join() error = %v", err)
+	}
+	if got := leader.node.Peers(); got != 2 {
+		t.Fatalf("Peers() = %d, want 2", got)
+	}
+
+	others[1].stop(t)
+	waitForWrite(t, []*testNode{leader, replacement}, "after", "second failure")
+}
+
+func TestLeaveRefusals(t *testing.T) {
+	nodes := startCluster(t, 2)
+	leader := waitForLeader(t, nodes)
+	follower := without(nodes, leader)[0]
+
+	if err := leader.node.Leave(leader.id); err == nil {
+		t.Error("Leave() of the leader error = nil, want a refusal")
+	}
+	if err := leader.node.Leave("typo"); err == nil {
+		t.Error("Leave() of an unknown id error = nil, want a refusal")
+	}
+	if err := follower.node.Leave(leader.id); !errors.Is(err, kvs.ErrNotLeader) {
+		t.Errorf("Leave() on a follower error = %v, want ErrNotLeader", err)
+	}
+	if got := leader.node.Peers(); got != 1 {
+		t.Errorf("Peers() = %d after the refusals, want 1", got)
+	}
+}

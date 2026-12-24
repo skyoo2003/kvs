@@ -30,13 +30,18 @@ func newRESPClient(t *testing.T, store *kvs.Store) *respClient {
 func newRESPClientWithPassword(t *testing.T, store *kvs.Store, password string) *respClient {
 	t.Helper()
 
+	return newRESPClientTo(t, NewRESPServer(store, password))
+}
+
+func newRESPClientTo(t *testing.T, server *RESPServer) *respClient {
+	t.Helper()
+
 	var lc net.ListenConfig
 	listener, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("Listen() error = %v", err)
 	}
 
-	server := NewRESPServer(store, password)
 	serveErr := make(chan error, 1)
 	go func() {
 		serveErr <- server.Serve(listener)

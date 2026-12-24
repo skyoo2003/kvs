@@ -15,6 +15,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -312,6 +313,35 @@ func (n *Node) Join(id, addr string) error {
 	future := n.raft.AddVoter(raft.ServerID(id), raft.ServerAddress(addr), members.Index(), applyTimeout)
 	if err := future.Error(); err != nil {
 		return fmt.Errorf("add %s to the cluster: %w", id, err)
+	}
+
+	return nil
+}
+
+// Leave takes a node out of the membership, so that a majority is no longer counted against a node
+// that is not coming back. Only the leader can, and not for itself: Raft would stop it right after.
+func (n *Node) Leave(id string) error {
+	if n.raft.State() != raft.Leader {
+		return &kvs.NotLeaderError{Leader: n.LeaderID()}
+	}
+	if id == n.id {
+		return fmt.Errorf("node id %s is the leader: stop it, then send this to the new leader", id)
+	}
+
+	members := n.raft.GetConfiguration()
+	if err := members.Error(); err != nil {
+		return fmt.Errorf("read the cluster membership: %w", err)
+	}
+
+	// Raft reports success for an id it does not know, which would hide a typing mistake.
+	if !slices.ContainsFunc(members.Configuration().Servers, func(server raft.Server) bool {
+		return string(server.ID) == id
+	}) {
+		return fmt.Errorf("node id %s is not in the cluster", id)
+	}
+
+	if err := n.raft.RemoveServer(raft.ServerID(id), members.Index(), applyTimeout).Error(); err != nil {
+		return fmt.Errorf("remove %s from the cluster: %w", id, err)
 	}
 
 	return nil
