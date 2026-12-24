@@ -136,7 +136,26 @@ how two nodes end up disagreeing. Expect longer over a real network.
 
 **Reads may be behind.** Any node answers reads, from its own copy, without asking the leader.
 A follower that is catching up — or one cut off from the majority entirely — will happily serve
-a value the leader has already replaced. If you need the current value, read from the leader.
+a value the leader has already replaced.
+
+Reading from the leader is nearly always current, but not always. A leader that was cut off or paused
+does not know at once that another node took over, and until it does it answers with old values too. For
+a value that is certainly current, read it in a transaction that also writes, on the leader:
+
+```
+MULTI
+SET read-marker 1
+GET greeting
+EXEC
+```
+
+`EXEC` only answers once a majority has agreed to the write, which it does not for a node that is no
+longer the leader. This costs a write, so keep it for the reads that need it.
+
+**The port between the nodes is open to anyone who reaches it.** `--raft-addr` has no password and no
+encryption, and `resp_password` does not cover it. Whoever can connect to it can take part in the cluster,
+which means changing or deleting everything in it. Let only the nodes themselves reach that port, with a
+firewall or a private network.
 
 **Only the leader takes writes,** and each protocol says so its own way:
 

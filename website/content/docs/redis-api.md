@@ -203,7 +203,8 @@ another. Point publishers and subscribers at the same node.
 `MOVED 0 <leader>` — Redis Cluster's wording, with slot `0` always, because kvs does not shard —
 so a client that already follows redirections needs no changes. During an election nobody is the
 leader yet and the reply is `CLUSTERDOWN` instead. Reads are answered by any node and may be
-behind the leader.
+behind the leader. [Durability and Clustering](../clustering/) says how to read a value that is certainly
+current.
 
 **`INFO` says which node you reached.** In a cluster the leader reports `role:master` and counts
 the others as `connected_slaves`; a follower reports `role:slave` and names the leader in
