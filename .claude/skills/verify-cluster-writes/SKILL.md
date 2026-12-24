@@ -59,7 +59,7 @@ must not start to without another guard here. The `enqueue-timeout` mutant shows
 
 ## What is covered
 
-Sync commit: `288dcc541c71a6dc24299a11a3ef1d73972ae2ef`
+Sync commit: `b468d0b198f89068166004a65081dd5883e30996`
 
 `check.sh` reads that line and this table, and compares each declaration with the working tree.
 Keep their format.
@@ -72,7 +72,8 @@ Keep their format.
 | `internal/cluster/cluster.go` | `propose` | `Speculate`, then `RaftApply` for each write in order; no timeout is `EnqueueTimeout=FALSE` |
 | `internal/cluster/cluster.go` | `outcome` | `ErrLeadershipLost` becoming `ErrOutcomeUnknown` is `LostIsRefused=FALSE` |
 | `internal/cluster/cluster.go` | `catchUp` | `CatchUp`, `CatchUpFails`; `caughtUpTerm` has the same name |
-| `internal/cluster/cluster.go` | `Apply` | `FSMApply`; the term check is in `Store` |
+| `internal/cluster/cluster.go` | `Apply` | a node that stops there instead is one that is down |
+| `internal/cluster/cluster.go` | `apply` | `FSMApply`; the term check is in `Store` |
 | `internal/cluster/cluster.go` | `Start` | `Restart`: an empty store, rebuilt from the log |
 | `pkg/kvs/kvs.go` | `WriteRevision` | every clustered write goes through `Node.Write` |
 | `pkg/kvs/kvs.go` | `SpeculateBatch` | `Speculate`: one step, as it holds the store lock throughout |
