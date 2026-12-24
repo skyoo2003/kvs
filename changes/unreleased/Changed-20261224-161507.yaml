@@ -1,0 +1,5 @@
+kind: Changed
+body: With "--data-dir", changing a list, hash, set or sorted set logs the change instead of all of it. The data directory becomes format 3, which older versions refuse to open.
+time: 2026-12-24T16:15:07.000000+09:00
+custom:
+  Issue: "304"
