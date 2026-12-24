@@ -87,7 +87,7 @@ func (o respZAddOptions) apply(
 
 		zset.set(member, score)
 		delta.Add = append(delta.Add, member)
-		delta.Scores = append(delta.Scores, score)
+		delta.Scores = append(delta.Scores, respScore(score))
 	}
 
 	return added, changed, delta
@@ -279,7 +279,7 @@ func (c *respConn) cmdZIncrBy(args [][]byte) error {
 			return errRESPNaNResult
 		}
 		zset.set(string(args[3]), result)
-		delta := respDelta{Add: []string{string(args[3])}, Scores: []float64{result}}
+		delta := respDelta{Add: []string{string(args[3])}, Scores: []respScore{respScore(result)}}
 		respStoreCollection(tx, string(args[1]), entry, zset, zset.len(), &delta)
 
 		return nil

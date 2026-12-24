@@ -16,8 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
+	"github.com/skyoo2003/kvs/internal/bytetext"
 	"github.com/skyoo2003/kvs/internal/datadir"
 )
 
@@ -678,6 +678,13 @@ func (s *Store) Get(key string) (interface{}, error) {
 // Put stores a value under key, clearing any expiry the key had.
 func (s *Store) Put(key string, value interface{}) error {
 	return s.Write(func(tx *Tx) error {
+		// The commit would refuse a value the log cannot hold, but only once it is in memory.
+		if s.recording() {
+			if _, err := s.codec.Encode(value); err != nil {
+				return fmt.Errorf("encode %q: %w", key, err)
+			}
+		}
+
 		tx.Set(key, Entry{Value: value})
 
 		return nil
@@ -975,12 +982,9 @@ func (s *Store) logsDeltas(key string) bool {
 	if _, ok := s.codec.(DeltaCodec); !ok {
 		return false
 	}
-	if _, behind := s.unlogged[key]; behind {
-		return false
-	}
+	_, behind := s.unlogged[key]
 
-	// JSON replaces bytes that are not UTF-8, so two such keys can share one name in the log.
-	return utf8.ValidString(key)
+	return !behind
 }
 
 // put stores entry exactly as given, revisions included, which is what a replay that has them
@@ -1093,6 +1097,8 @@ func (tx *Tx) record(rec *record) {
 // A record that carries its revisions keeps them. One that does not, written before kvs kept
 // revisions or stripped of the leader's guess by ApplyReplicated, takes the transaction's.
 func (tx *Tx) restore(rec *record) error {
+	rec.Key = bytetext.Unescape(rec.Key)
+
 	switch rec.Op {
 	case opRev:
 		tx.raise(rec.Rev)

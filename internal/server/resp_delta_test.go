@@ -63,7 +63,9 @@ func everything(t *testing.T, store *kvs.Store) string {
 func randomCommand(random *rand.Rand) []any {
 	kind := []string{"list", "hash", "set", "zset"}[random.IntN(4)]
 	key, other := kind+strconv.Itoa(random.IntN(3)), kind+strconv.Itoa(random.IntN(3))
-	item := func() string { return "e" + strconv.Itoa(random.IntN(12)) }
+	// Half of them are not UTF-8.
+	const names = "abcdef\xfa\xfb\xfc\xfd\xfe\xff"
+	item := func() string { at := random.IntN(len(names)); return "e" + names[at:at+1] }
 	small := func() int { return random.IntN(7) - 3 }
 
 	if random.IntN(5) == 0 {
@@ -90,8 +92,8 @@ func randomCommand(random *rand.Rand) []any {
 	default:
 		return [][]any{
 			{"ZADD", key, small(), item(), small(), item()}, {"ZADD", key, "GT", small(), item()},
-			{"ZREM", key, item(), item()}, {"ZINCRBY", key, 0.5, item()},
-		}[random.IntN(4)]
+			{"ZREM", key, item(), item()}, {"ZINCRBY", key, 0.5, item()}, {"ZADD", key, "-inf", item()},
+		}[random.IntN(5)]
 	}
 }
 
@@ -170,36 +172,38 @@ func TestAChangeToALargeListIsLoggedSmall(t *testing.T) {
 	}
 }
 
-// What JSON cannot carry faithfully must not reach the log as a delta. The log is behind memory on
-// such a key already, and a change made to the wrong value could stop the next start altogether.
-func TestDeltasStayAwayFromWhatTheLogCannotHold(t *testing.T) {
+// The log is JSON, whose strings are UTF-8 and whose numbers are finite. Redis promises neither, for a
+// key, a value or a name inside a collection, whether the log takes it whole or as a change.
+func TestBytesAndInfinitiesSurviveARestart(t *testing.T) {
+	all := make([]byte, 256)
+	for i := range all {
+		all[i] = byte(i)
+	}
+	const a, b, c = "\xff", "\xfe", "\U0010ffff"
+
 	dir := t.TempDir()
 	store, client, closing := openServed(t, dir)
-	ctx := t.Context()
-
-	// Infinity has no JSON form, so this fails although memory has taken it.
-	mustRESP(t, "ZADD", client.ZAdd(ctx, "scores", redis.Z{Score: 1, Member: "a"}).Err())
-	if err := client.Do(ctx, "ZADD", "scores", "inf", "b").Err(); err == nil {
-		t.Fatal("ZADD of infinity error = nil; if the log can hold it now, this test needs another value")
+	for _, command := range [][]any{
+		{"SET", "all", all}, {"SET", a, "1"}, {"SET", b, "2"}, {"SET", "gone" + a, "x"}, {"DEL", "gone" + a},
+		{"RPUSH", "list", all, "x"}, {"RPUSH", "list", a, b, c}, {"LSET", "list", 1, b}, {"LPUSH", "list", b},
+		{"HSET", "hash", a, b, b, a, "plain", c}, {"HSET", "hash", c, a}, {"HDEL", "hash", b},
+		{"SADD", "set", a, b, "plain"}, {"SADD", "set", c}, {"SREM", "set", b},
+		{"ZADD", "zset", 1, a, 2, b, "inf", "top"}, {"ZADD", "zset", "-inf", c}, {"ZREM", "zset", b},
+		{"ZADD", "zset2", 1, "x"}, {"ZINCRBY", "zset2", "-inf", "x"}, {"ZADD", "zset2", 3, "y"},
+		{"RPUSH", "key" + a, "1"}, {"RPUSH", "key" + b, "2"}, {"RPUSH", "key" + a, "3"},
+	} {
+		mustRESP(t, fmt.Sprintf("%q", command), client.Do(t.Context(), command...).Err())
 	}
-	mustRESP(t, "ZREM", client.ZRem(ctx, "scores", "b").Err())
-	mustRESP(t, "ZADD", client.ZAdd(ctx, "scores", redis.Z{Score: 3, Member: "c"}).Err())
-	// And a new key the log has never heard of.
-	_ = client.Do(ctx, "ZADD", "fresh", "inf", "b").Err()
-	_ = client.Do(ctx, "ZADD", "fresh", "1", "a").Err()
-	mustRESP(t, "ZREM", client.ZRem(ctx, "fresh", "b").Err())
 	want := everything(t, store)
-
-	// Two names that JSON makes one.
-	mustRESP(t, "RPUSH", client.RPush(ctx, "\xff", "1", "2", "3").Err())
-	mustRESP(t, "RPUSH", client.RPush(ctx, "\xfe", "1").Err())
-	mustRESP(t, "LPOP", client.LPopCount(ctx, "\xff", 2).Err())
-	mustRESP(t, "DEL", client.Del(ctx, "\xff", "\xfe").Err())
 	closing()
 
-	reopened, _, _ := openServed(t, dir)
-	if got := everything(t, reopened); got != want {
-		t.Errorf("after a restart:\n%s\nwant:\n%s", got, want)
+	// The second restart reads what the first one rewrote.
+	for range 2 {
+		reopened, _, closing := openServed(t, dir)
+		if got := everything(t, reopened); got != want {
+			t.Fatalf("after a restart:\n%q\nwant:\n%q", got, want)
+		}
+		closing()
 	}
 }
 

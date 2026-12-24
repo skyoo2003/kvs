@@ -230,8 +230,12 @@ func TestAFailedFlushStopsWrites(t *testing.T) {
 // A value no codec can encode fails its own write and nothing else: there is no record to wait for.
 func TestAnUnencodableValueDoesNotStopTheLog(t *testing.T) {
 	store := openTestStore(t, t.TempDir())
-	if err := store.Put("answer", 42); !errors.Is(err, ErrUnsupportedValue) {
-		t.Fatalf("Put() error = %v, want %v", err, ErrUnsupportedValue)
+	if err := store.Write(func(tx *Tx) error {
+		tx.Set("answer", Entry{Value: 42})
+
+		return nil
+	}); !errors.Is(err, ErrUnsupportedValue) {
+		t.Fatalf("Write() error = %v, want %v", err, ErrUnsupportedValue)
 	}
 	if err := mustReturn(t, "Get()", async(get(store, "answer"))); err != nil {
 		t.Fatalf("Get() error = %v", err)

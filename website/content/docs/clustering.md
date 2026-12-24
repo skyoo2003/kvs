@@ -222,7 +222,9 @@ downgrading does not, and means moving the directory aside and loading the data 
 added revisions, and format 3 logs a change to a list, hash, set or sorted set instead of the whole of
 it. A build that writes format 3 reads all three. During a rolling upgrade an older node cannot install a
 snapshot from an upgraded one, so replace the nodes one after another rather than leaving a
-cluster mixed. The version covers the Raft store too, so it moves when the consensus library
+cluster mixed. Until they are all replaced, an older node also shows placeholder characters for keys and
+values that are not valid UTF-8, and misses writes to a sorted set with an infinite score. It has them
+right once it is upgraded. The version covers the Raft store too, so it moves when the consensus library
 changes its own layout.
 
 **`--node-id` is required when there is no RESP listener.** It defaults to `--resp-addr`, so
