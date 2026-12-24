@@ -243,13 +243,11 @@ func (c pickyCodec) Encode(value interface{}) ([]byte, error) {
 // A write the log could not take leaves the log behind memory on that key, so what comes next must not
 // be logged as a change to what is there. The same goes for one that panicked half way.
 func TestAChangeAfterOneTheLogMissedIsLoggedWhole(t *testing.T) {
-	misses := map[string]func(tx *Tx) error{
-		"refused": func(tx *Tx) error {
+	misses := map[string]func(tx *Tx){
+		"refused": func(tx *Tx) {
 			tx.Set("list", Entry{Value: &[]string{unsupported}})
-
-			return nil
 		},
-		"panicked": func(tx *Tx) error {
+		"panicked": func(tx *Tx) {
 			tx.Set("list", Entry{Value: &[]string{"a"}})
 			panic("half way")
 		},
@@ -260,7 +258,7 @@ func TestAChangeAfterOneTheLogMissedIsLoggedWhole(t *testing.T) {
 			store := openCodecStore(t, dir, 1<<20, pickyCodec{})
 			func() {
 				defer func() { _ = recover() }()
-				if err := store.Write(miss); err == nil {
+				if err := store.Write(func(tx *Tx) error { miss(tx); return nil }); err == nil {
 					t.Error("Write() error = nil, want a refusal")
 				}
 			}()
