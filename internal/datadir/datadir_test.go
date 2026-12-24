@@ -284,6 +284,44 @@ func TestEnsureIgnoresFilesThatAreNotOurs(t *testing.T) {
 	}
 }
 
+// Each mode reads one of the two and would start empty beside the other.
+func TestEnsureModeRefusesTheOtherModesData(t *testing.T) {
+	for _, tt := range []struct {
+		holds, mine string
+		refused     bool
+	}{
+		{holds: "", mine: datadir.LogName},
+		{holds: "", mine: datadir.RaftName},
+		{holds: datadir.LogName, mine: datadir.LogName},
+		{holds: datadir.RaftName, mine: datadir.RaftName},
+		{holds: datadir.LogName, mine: datadir.RaftName, refused: true},
+		{holds: datadir.RaftName, mine: datadir.LogName, refused: true},
+		{holds: datadir.LogName + " " + datadir.RaftName, mine: datadir.LogName},
+		{holds: datadir.LogName + " " + datadir.RaftName, mine: datadir.RaftName},
+		{holds: "nothing but an empty directory", mine: datadir.LogName},
+	} {
+		dir := t.TempDir()
+		writeFormat(t, dir, "3")
+		if err := os.Mkdir(filepath.Join(dir, datadir.RaftName), 0o750); err != nil {
+			t.Fatalf("Mkdir() error = %v", err)
+		}
+		if strings.Contains(tt.holds, datadir.LogName) {
+			writeFile(t, filepath.Join(dir, datadir.LogName), "")
+		}
+		if strings.Contains(tt.holds, datadir.RaftName) {
+			writeFile(t, filepath.Join(dir, datadir.RaftName, datadir.RaftLogName), "")
+		}
+
+		err := datadir.EnsureMode(dir, tt.mine)
+		if (err != nil) != tt.refused {
+			t.Errorf("EnsureMode(%s) with %q in the directory = %v, want refused = %v", tt.mine, tt.holds, err, tt.refused)
+		}
+		if tt.refused && err != nil && !strings.Contains(err.Error(), "move "+tt.holds+" out") {
+			t.Errorf("EnsureMode() error = %v, want it to say what to move", err)
+		}
+	}
+}
+
 func writeFormat(t *testing.T, dir, text string) {
 	t.Helper()
 

@@ -118,7 +118,7 @@ func Open(dir string, codec Codec) (*Store, error) {
 	// Before anything is read: a directory written by a version whose format this build does
 	// not know has to stop here, where the reason can still be explained, rather than during
 	// the replay where it would look like corruption.
-	if err = datadir.Ensure(dir); err != nil {
+	if err = datadir.EnsureMode(dir, datadir.LogName); err != nil {
 		_ = lock.Close()
 
 		return nil, err
