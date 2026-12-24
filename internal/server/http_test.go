@@ -206,3 +206,31 @@ func TestHTTPHandlerRefusesWhatJSONCannotCarry(t *testing.T) {
 		t.Errorf("Get() error = %v, want the refused write to store nothing", err)
 	}
 }
+
+// A body without a value used to overwrite the key with an empty string.
+func TestHTTPHandlerPutNeedsAValue(t *testing.T) {
+	store := kvs.NewStore()
+	handler := NewHTTPHandler(store)
+
+	for _, tt := range []struct {
+		body, stored string
+		status       int
+	}{
+		{`{}`, "kept", http.StatusBadRequest},
+		{`{"value":null}`, "kept", http.StatusBadRequest},
+		{`{"value":""}`, "", http.StatusNoContent},
+	} {
+		if err := store.Put("language", "kept"); err != nil {
+			t.Fatalf("Put() error = %v", err)
+		}
+
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, newTestRequest(t, http.MethodPut, "/v1/keys/language", strings.NewReader(tt.body)))
+		if res.Code != tt.status {
+			t.Errorf("PUT %s status = %d, want %d", tt.body, res.Code, tt.status)
+		}
+		if got, err := store.Get("language"); err != nil || got != tt.stored {
+			t.Errorf("after PUT %s Get() = %q, %v, want %q", tt.body, got, err, tt.stored)
+		}
+	}
+}
