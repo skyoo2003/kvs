@@ -25,7 +25,7 @@ From anywhere in the repo:
 .claude/skills/verify-cluster-writes/check.sh
 ```
 
-It takes under a minute. It needs `go`, `git`, `curl`, `shasum` and Java 11 or later; the first
+It takes a few minutes. It needs `go`, `git`, `curl`, `shasum` and Java 11 or later; the first
 run downloads TLC 1.7.4 and checks its checksum. Everything it writes is in
 `dist/verify-cluster-writes/`, which git ignores.
 
@@ -57,7 +57,7 @@ must not start to without another guard here. The `enqueue-timeout` mutant shows
 
 ## What is covered
 
-Sync commit: `118a9df4505d4bb125b9742960092a74d93bf349`
+Sync commit: `3fd4aaae865a27c7ee00dda8adbf136acc651a37`
 
 `check.sh` reads that line and this table, and compares each declaration with the working tree.
 Keep their format.
