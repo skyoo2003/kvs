@@ -173,6 +173,54 @@ func TestSpeculateRestoresTheExpiryIndex(t *testing.T) {
 	}
 }
 
+// A clustered write is always speculated first, so dropping the cached key order on every rollback
+// would leave SCAN with no cache at all. Keeping one built halfway through would be worse: it would
+// list keys that were never written.
+func TestSpeculateKeepsTheSortedKeysInStep(t *testing.T) {
+	value := Entry{Value: &[]string{"x"}}
+	tests := []struct {
+		name      string
+		fn        func(tx *Tx)
+		keepCache bool
+	}{
+		{name: "overwrite", fn: func(tx *Tx) { tx.Set("b", value) }, keepCache: true},
+		{name: "insert", fn: func(tx *Tx) { tx.Set("a", value); tx.SortedKeys() }},
+		{name: "delete", fn: func(tx *Tx) { tx.Delete("b"); tx.SortedKeys() }},
+		{name: "insert then delete", fn: func(tx *Tx) { tx.Set("a", value); tx.Delete("a"); tx.SortedKeys() }},
+		{name: "delete then insert", fn: func(tx *Tx) { tx.Delete("b"); tx.SortedKeys(); tx.Set("b", value) }},
+		{name: "flush", fn: func(tx *Tx) { tx.Flush(); tx.SortedKeys(); tx.Set("z", value); tx.SortedKeys() }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newSpeculativeStore(t)
+			want := []string{"b", "c", "d"}
+			for _, key := range want {
+				if err := store.Put(key, &[]string{key}); err != nil {
+					t.Fatalf("Put(%q) error = %v", key, err)
+				}
+			}
+			before := store.sortedKeys()
+
+			if _, err := store.Speculate(func(tx *Tx) error {
+				tt.fn(tx)
+
+				return nil
+			}); err != nil {
+				t.Fatalf("Speculate() error = %v", err)
+			}
+
+			after := store.sortedKeys()
+			if !slices.Equal(after, want) {
+				t.Fatalf("SortedKeys() after the rollback = %v, want %v", after, want)
+			}
+			if tt.keepCache && &after[0] != &before[0] {
+				t.Fatal("SortedKeys() sorted again after an overwrite, want the cached order")
+			}
+		})
+	}
+}
+
 // A speculative pass must not abort someone else's optimistic transaction over a change that
 // never happened.
 func TestSpeculateLeavesWatchersAlone(t *testing.T) {
