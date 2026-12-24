@@ -80,8 +80,8 @@ same statement in words.
 **The on-disk format.** A data directory carries a `format` file naming the version that wrote
 it, and kvs refuses to start on a directory whose version it does not recognize rather than
 reading it and hoping. That refusal is the promise; the contents are not. Data written by one
-release is not promised to be readable by another. v1.2.0 reads the formats v1.0.0 and v1.1.0
-wrote and upgrades the directory in place, but both refuse the directory afterwards. An upgrade that
+release is not promised to be readable by another. v1.3.0 reads the formats every earlier v1 release
+wrote and upgrades the directory in place, but those releases refuse the directory afterwards. An upgrade that
 cannot read the old format means: drain, start the new version against an empty directory, load
 the data again.
 
