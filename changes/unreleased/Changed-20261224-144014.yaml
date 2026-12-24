@@ -1,0 +1,5 @@
+kind: Changed
+body: An HTTP "PUT" body over 64 MiB answers 413 instead of being read into memory; larger values can still be written over the Redis API.
+time: 2026-12-24T14:40:14.000000+09:00
+custom:
+  Issue: "296"
