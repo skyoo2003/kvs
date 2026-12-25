@@ -92,6 +92,7 @@ func (c *respConn) cmdExec(_ [][]byte) error {
 	var encoded respReplyBuffer
 	buffered := resp.NewWriter(&encoded)
 	outer := c.writer
+	buffered.SetProtocol(outer.Protocol())
 
 	conflicted := false
 	err := c.server.store.Write(func(tx *kvs.Tx) error {
@@ -106,7 +107,11 @@ func (c *respConn) cmdExec(_ [][]byte) error {
 		}
 
 		c.writer, c.tx = buffered, tx
-		defer func() { c.writer, c.tx = outer, nil }()
+		defer func() {
+			c.writer, c.tx = outer, nil
+			// The batch may hold a HELLO.
+			outer.SetProtocol(buffered.Protocol())
+		}()
 
 		if err := c.writer.WriteArrayHeader(len(queued)); err != nil {
 			return err
@@ -173,6 +178,7 @@ func (c *respConn) cmdReset(_ [][]byte) error {
 	c.channels, c.patterns = nil, nil
 	c.name = ""
 	c.setAuthed(c.server.password == "")
+	c.writer.SetProtocol(resp.RESP2)
 
 	return c.writer.WriteSimple("RESET")
 }

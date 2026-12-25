@@ -265,10 +265,10 @@ func TestRESPServerRefusesConnectionsPastTheCeiling(t *testing.T) {
 	}
 }
 
-func TestRESPHelloRefusesRESP3(t *testing.T) {
+func TestRESPHelloInRESP2(t *testing.T) {
 	client := newRESPClient(t, kvs.NewStore())
 
-	client.do("-"+respErrNoProto+respCRLF, "HELLO", "3")
+	client.do("-"+respErrNoProto+respCRLF, "HELLO", "4")
 
 	// The handshake map is a flat array in RESP2: seven field and value pairs.
 	client.send("HELLO", "2")

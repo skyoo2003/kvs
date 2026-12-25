@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/skyoo2003/kvs/internal/resp"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
 
@@ -180,7 +181,7 @@ func (c *respConn) cmdZRem(args [][]byte) error {
 
 // cmdZScore handles ZSCORE and ZMSCORE, which differ only in how many members they take.
 func (c *respConn) cmdZScore(args [][]byte) error {
-	values := make([][]byte, 0, len(args)-2)
+	scores := make([]*float64, 0, len(args)-2)
 
 	if err := c.read(func(tx *kvs.ReadTx) error {
 		zset, err := respReadZSet(tx, string(args[1]))
@@ -191,11 +192,11 @@ func (c *respConn) cmdZScore(args [][]byte) error {
 		for _, member := range args[2:] {
 			score, present := zset.score(string(member))
 			if !present {
-				values = append(values, nil)
+				scores = append(scores, nil)
 
 				continue
 			}
-			values = append(values, []byte(respFormatFloat(score)))
+			scores = append(scores, &score)
 		}
 
 		return nil
@@ -203,11 +204,24 @@ func (c *respConn) cmdZScore(args [][]byte) error {
 		return c.writeFailure(err)
 	}
 
-	if respUpper(args[0]) == respCmdZScore {
-		return c.writer.WriteBulk(values[0])
+	if respUpper(args[0]) != respCmdZScore {
+		if err := c.writer.WriteArrayHeader(len(scores)); err != nil {
+			return err
+		}
+	}
+	for _, score := range scores {
+		var err error
+		if score == nil {
+			err = c.writer.WriteNull()
+		} else {
+			err = c.writer.WriteDouble(*score)
+		}
+		if err != nil {
+			return err
+		}
 	}
 
-	return c.writeBulkArray(values)
+	return nil
 }
 
 func (c *respConn) cmdZCard(args [][]byte) error {
@@ -287,7 +301,7 @@ func (c *respConn) cmdZIncrBy(args [][]byte) error {
 		return c.writeFailure(err)
 	}
 
-	return c.writer.WriteBulkString(respFormatFloat(result))
+	return c.writer.WriteDouble(result)
 }
 
 // respZRangeOptions says how a command of the ZRANGE family selects and what it answers with.
@@ -374,14 +388,15 @@ func (c *respConn) cmdZRange(args [][]byte) error {
 		return c.writeFailure(err)
 	}
 
-	var items []string
+	var members []string
+	var scores []float64
 	if err := c.read(func(tx *kvs.ReadTx) error {
 		zset, err := respReadZSet(tx, string(args[1]))
 		if err != nil {
 			return err
 		}
 
-		members := zset.sorted()
+		members = zset.sorted()
 		if opts.byScore {
 			members = zset.between(low, high)
 		}
@@ -396,14 +411,20 @@ func (c *respConn) cmdZRange(args [][]byte) error {
 			from, to, _ := respRange(start, end, len(members))
 			members = members[from:to]
 		}
-		items = respWithScores(members, zset, opts.withScores)
+		if opts.withScores {
+			scores = respScoresOf(members, zset)
+		}
 
 		return nil
 	}); err != nil {
 		return c.writeFailure(err)
 	}
 
-	return c.writer.WriteStrings(items)
+	if !opts.withScores {
+		return c.writer.WriteStrings(members)
+	}
+
+	return c.writeScored(members, scores, true)
 }
 
 // cmdZRemRangeByScore goes over the scores rather than the sorted order, which the write that usually
@@ -448,12 +469,13 @@ func (c *respConn) cmdZPopMin(args [][]byte) error {
 	if len(args) > 3 {
 		return c.writeFailure(errRESPSyntax)
 	}
-	count, _, err := respParseOptionalCount(args)
+	count, hasCount, err := respParseOptionalCount(args)
 	if err != nil {
 		return c.writeFailure(err)
 	}
 
-	var items []string
+	var lowest []string
+	var scores []float64
 	if err := c.write(func(tx *kvs.Tx) error {
 		entry, ok := tx.Get(string(args[1]))
 		if !ok {
@@ -465,11 +487,11 @@ func (c *respConn) cmdZPopMin(args [][]byte) error {
 			return err
 		}
 
-		lowest := zset.sorted()[:min(count, zset.len())]
+		lowest = zset.sorted()[:min(count, zset.len())]
 		if len(lowest) == 0 {
 			return nil
 		}
-		items = respWithScores(lowest, zset, true)
+		scores = respScoresOf(lowest, zset)
 		zset.removeLowest(len(lowest))
 		respStoreCollection(tx, string(args[1]), entry, zset, zset.len(), &respDelta{Remove: lowest})
 
@@ -478,7 +500,7 @@ func (c *respConn) cmdZPopMin(args [][]byte) error {
 		return c.writeFailure(err)
 	}
 
-	return c.writer.WriteStrings(items)
+	return c.writeScored(lowest, scores, hasCount)
 }
 
 // cmdZRank handles ZRANK and ZREVRANK.
@@ -525,7 +547,7 @@ func (c *respConn) cmdZScan(args [][]byte) error {
 		return slices.Sorted(maps.Keys(zset.members())), func(member string) []string {
 			score, _ := zset.score(member)
 
-			return []string{member, respFormatFloat(score)}
+			return []string{member, resp.FormatFloat(score)}
 		}, nil
 	})
 }
@@ -584,17 +606,41 @@ func respParseScore(raw []byte) (float64, error) {
 	return respParseFloat(string(raw))
 }
 
-// respWithScores interleaves each member with its score when the caller asked for scores.
-func respWithScores(members []string, zset *respZSet, withScores bool) []string {
-	if !withScores {
-		return members
-	}
-
-	items := make([]string, 0, len(members)*2)
+func respScoresOf(members []string, zset *respZSet) []float64 {
+	scores := make([]float64, 0, len(members))
 	for _, member := range members {
 		score, _ := zset.score(member)
-		items = append(items, member, respFormatFloat(score))
+		scores = append(scores, score)
 	}
 
-	return items
+	return scores
+}
+
+// writeScored answers with each member and its score in turn. RESP3 makes every pair an array of its own,
+// except where Redis can only answer with one pair, as ZPOPMIN without a count does.
+func (c *respConn) writeScored(members []string, scores []float64, nest bool) error {
+	nest = nest && c.writer.Protocol() == resp.RESP3
+	size := 2 * len(members)
+	if nest {
+		size = len(members)
+	}
+	if err := c.writer.WriteArrayHeader(size); err != nil {
+		return err
+	}
+
+	for i, member := range members {
+		if nest {
+			if err := c.writer.WriteArrayHeader(2); err != nil {
+				return err
+			}
+		}
+		if err := c.writer.WriteBulkString(member); err != nil {
+			return err
+		}
+		if err := c.writer.WriteDouble(scores[i]); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }

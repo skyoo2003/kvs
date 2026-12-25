@@ -93,7 +93,15 @@ func (c *respConn) cmdSMembers(args [][]byte) error {
 		return c.writeFailure(err)
 	}
 
-	return c.writer.WriteStrings(members)
+	return c.writeSet(members)
+}
+
+func (c *respConn) writeSet(members []string) error {
+	if err := c.writer.WriteSetHeader(len(members)); err != nil {
+		return err
+	}
+
+	return c.writeBulkStrings(members...)
 }
 
 func (c *respConn) cmdSIsMember(args [][]byte) error {
@@ -179,7 +187,7 @@ func (c *respConn) cmdSPop(args [][]byte) error {
 		return c.writer.WriteBulkString(taken[0])
 	}
 
-	return c.writer.WriteStrings(taken)
+	return c.writeSet(taken)
 }
 
 // cmdSRandMember reads members without removing them. A negative count allows the same
@@ -217,6 +225,7 @@ func (c *respConn) cmdSRandMember(args [][]byte) error {
 		return c.writer.WriteBulkString(picked[0])
 	}
 
+	// An array and not a set, because a negative count can pick a member twice.
 	return c.writer.WriteStrings(picked)
 }
 
@@ -242,7 +251,7 @@ func (c *respConn) cmdSetOp(args [][]byte) error {
 		return c.writeFailure(err)
 	}
 
-	return c.writer.WriteStrings(result)
+	return c.writeSet(result)
 }
 
 func (c *respConn) cmdSScan(args [][]byte) error {

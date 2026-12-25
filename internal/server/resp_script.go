@@ -237,6 +237,7 @@ func (c *respConn) runScript(body string, args [][]byte, cache bool) error {
 
 	var encoded respReplyBuffer
 	buffered := resp.NewWriter(respStopWhenOver{&encoded})
+	buffered.SetProtocol(c.writer.Protocol())
 	outerWriter, outerTx := c.writer, c.tx
 
 	var failure, expired error
@@ -251,8 +252,8 @@ func (c *respConn) runScript(body string, args [][]byte, cache bool) error {
 		// redis.call re-enters the same dispatch table a client's command does, so the connection
 		// has to look like one inside a transaction for the length of the script. Restoring what
 		// was there rather than clearing it is what keeps EVAL working under EXEC.
-		c.writer, c.tx = buffered, tx
-		defer func() { c.writer, c.tx = outerWriter, outerTx }()
+		c.writer, c.tx, c.inScript = buffered, tx, true
+		defer func() { c.writer, c.tx, c.inScript = outerWriter, outerTx, false }()
 
 		state.Push(compiled)
 		if failure = state.PCall(0, lua.MultRet, nil); failure != nil {
@@ -343,7 +344,8 @@ func (c *respConn) openScriptAPI(state *lua.LState, keys, argv [][]byte) {
 
 // newRedisTable builds the redis table a script calls into.
 func (c *respConn) newRedisTable(state *lua.LState) *lua.LTable {
-	// One scratch buffer for the whole script: each reply is parsed before the next call runs.
+	// One scratch buffer for the whole script: each reply is parsed before the next call runs. A script
+	// reads RESP2 whatever its client speaks, as in Redis.
 	var scratch respReplyBuffer
 	writer := resp.NewWriter(&scratch)
 
@@ -450,7 +452,7 @@ func respScriptCallArgs(state *lua.LState) ([][]byte, error) {
 		case lua.LString:
 			args = append(args, []byte(value))
 		case lua.LNumber:
-			args = append(args, []byte(respFormatFloat(float64(value))))
+			args = append(args, []byte(resp.FormatFloat(float64(value))))
 		default:
 			return nil, errors.New(respErrScriptArgType)
 		}
@@ -529,6 +531,12 @@ func respWriteLuaTable(writer *resp.Writer, table *lua.LTable, depth int) error 
 		return writer.WriteSimple(string(field))
 	}
 
+	if writer.Protocol() == resp.RESP3 {
+		if written, err := respWriteLuaTyped(writer, table, depth); written {
+			return err
+		}
+	}
+
 	// The count has to be known before the header, and a Lua array ends at its first nil.
 	size := 0
 	for table.RawGetInt(size+1) != lua.LNil {
@@ -545,6 +553,40 @@ func respWriteLuaTable(writer *resp.Writer, table *lua.LTable, depth int) error 
 	}
 
 	return nil
+}
+
+// respWriteLuaTyped writes the tables that name a RESP3 type, and reports false for any other table.
+func respWriteLuaTyped(writer *resp.Writer, table *lua.LTable, depth int) (bool, error) {
+	if value, ok := table.RawGetString("double").(lua.LNumber); ok {
+		return true, writer.WriteDouble(float64(value))
+	}
+
+	entries, isMap := table.RawGetString("map").(*lua.LTable)
+	if !isMap {
+		var isSet bool
+		if entries, isSet = table.RawGetString("set").(*lua.LTable); !isSet {
+			return false, nil
+		}
+	}
+
+	size := 0
+	entries.ForEach(func(lua.LValue, lua.LValue) { size++ })
+	header := writer.WriteSetHeader
+	if isMap {
+		header = writer.WriteMapHeader
+	}
+
+	err := header(size)
+	entries.ForEach(func(key, value lua.LValue) {
+		if err == nil {
+			err = respWriteLuaReply(writer, key, depth+1)
+		}
+		if err == nil && isMap {
+			err = respWriteLuaReply(writer, value, depth+1)
+		}
+	})
+
+	return true, err
 }
 
 // respScriptFailure renders what the interpreter reported. timeout wins, because the
