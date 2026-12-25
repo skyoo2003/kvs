@@ -46,6 +46,7 @@ func newRootCmd(stdout, stderr io.Writer, version string) *cobra.Command {
 	rootCmd.Flags().BoolVarP(&showVersion, "version", "v", false, "print version")
 	rootCmd.AddCommand(newVersionCmd(version))
 	rootCmd.AddCommand(newServeCmd())
+	rootCmd.AddCommand(newRecoverCmd())
 
 	return rootCmd
 }
