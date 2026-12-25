@@ -57,6 +57,9 @@ resp_addr: ":6379"
 resp_password: "s3cret"
 ```
 
+This password covers the Redis API only. HTTP and gRPC serve the same data and stay open until you set
+[`http_grpc_password`](../http-api/#authentication) too.
+
 Until a client has authenticated, one command may carry at most 10 arguments of 16 KiB each, as in
 Redis, and anything larger is a protocol error that closes the connection. So a client without the
 password cannot fill the server's memory.
@@ -180,8 +183,18 @@ These are the places kvs answers correctly but not identically to Redis.
 **One keyspace.** `SELECT` accepts only index 0, and `FLUSHDB` and `FLUSHALL` do the same
 thing.
 
-**RESP2 only.** `HELLO 3` answers `NOPROTO`, which every client reads as a signal to fall
-back. go-redis asks for RESP3 by default and downgrades on its own.
+**RESP2 only.** `HELLO 3` answers `NOPROTO`. Some clients ask for RESP3 by default and fall back on
+that answer, others stop with an error. If yours stops, set it to RESP2:
+
+| Client | With its defaults | Setting |
+|---|---|---|
+| go-redis 9, redis-py 8, valkey-py 6, ioredis 6 | connects | none |
+| node-redis 6 | `NOPROTO` | `createClient({ RESP: 2 })` |
+| valkey-glide 2 (Python) | times out | `protocol=ProtocolVersion.RESP2` in the client configuration |
+| rueidis 1 | `NOPROTO` | `AlwaysRESP2: true` and `DisableCache: true` |
+
+**Not a store for job queues.** Celery, RQ, and BullMQ use blocking commands, streams, or scripts that
+kvs does not have. Locks and counters work.
 
 **`SCAN` cursors are opaque handles, not offsets.** The keyspace walk is paged and honours
 `COUNT`, and a cursor identifies the last key a call reached rather than a position, so

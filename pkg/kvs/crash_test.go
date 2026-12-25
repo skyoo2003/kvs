@@ -239,22 +239,25 @@ func TestAcknowledgedWritesSurvivePowerLoss(t *testing.T) {
 	defer close(stop)
 
 	dir := t.TempDir()
-	for range 200 {
-		time.Sleep(time.Millisecond)
-		// In this order, so that everything counted here had been acknowledged when the power went.
+	losePower := func() {
+		// Held through the replay, where each writer stops once its write is done. The log would otherwise
+		// grow faster than a slow machine replays it.
 		mu.Lock()
-		counted := append([]int(nil), acked...)
-		mu.Unlock()
+		defer mu.Unlock()
 
 		state, err := replayBytes(t, dir, file.losePower())
 		if err != nil {
 			t.Fatalf("replay after a power loss error = %v", err)
 		}
-		for writer, number := range counted {
+		for writer, number := range acked {
 			a, b := state[crashKey(writer, "a")], state[crashKey(writer, "b")]
 			if got, _ := strconv.Atoi(a); a != b || got < number {
 				t.Fatalf("writer %d has %q and %q, and %d was acknowledged", writer, a, b, number)
 			}
 		}
+	}
+	for range 200 {
+		time.Sleep(time.Millisecond)
+		losePower()
 	}
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Verify that every released archive carries the project's and dependencies'
-# license material. GoReleaser emits tar.gz archives on Unix and zip archives
-# on Windows.
+# license material, and a binary built with the Go that go.mod names. GoReleaser
+# emits tar.gz archives on Unix and zip archives on Windows.
 set -eu
 
 if [ "$#" -ne 1 ]; then
@@ -11,8 +11,10 @@ fi
 
 dist=$1
 found=0
+toolchain=$(sed -n 's/^toolchain //p' go.mod)
 modules=$(mktemp)
-trap 'rm -f "$modules"' EXIT
+binary=$(mktemp)
+trap 'rm -f "$modules" "$binary"' EXIT
 
 go list -deps -json ./cmd/kvs |
   awk '
@@ -43,15 +45,28 @@ check_entries() {
   done < "$modules"
 }
 
+check_go() {
+  archive=$1
+  built=$(go version "$binary" | sed 's/.*: //')
+  if [ -z "$toolchain" ] || [ "$built" != "$toolchain" ]; then
+    echo "$archive was built with $built, but go.mod names ${toolchain:-no toolchain}" >&2
+    exit 1
+  fi
+}
+
 for archive in "$dist"/*.tar.gz; do
   [ -e "$archive" ] || continue
   check_entries "$archive" "$(tar -tzf "$archive")"
+  tar -xzOf "$archive" kvs > "$binary"
+  check_go "$archive"
   found=1
 done
 
 for archive in "$dist"/*.zip; do
   [ -e "$archive" ] || continue
   check_entries "$archive" "$(unzip -Z1 "$archive")"
+  unzip -p "$archive" kvs.exe > "$binary"
+  check_go "$archive"
   found=1
 done
 
