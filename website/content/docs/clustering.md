@@ -221,6 +221,27 @@ that follows `MOVED` would send the write again and an `INCR` could count twice.
 `leadership lost mid-write: it may or may not have been applied`, HTTP answers `500`, and gRPC
 answers `INTERNAL`. Read the key back before retrying anything that is not safe to repeat.
 
+**One write takes about 8 MiB.** The nodes have to pass a write on within seconds, and one far larger never
+gets through and holds up every write behind it. So the leader refuses a write that comes to more than
+16 MiB in the encoded form the nodes exchange, and carries on with the others. Plain text of 8 MiB fits.
+Other data takes more room: random bytes fit up to about 3 MiB, and text full of quotes or of `<`, `>` and
+`&` fits less than plain text does.
+
+A transaction, a script or an `MSET` counts as one write with everything it changes. A change to a list,
+hash, set or sorted set counts as the whole of it, because that is what the leader sends. One that is
+already over the limit, from an older version, can still be read and deleted. A change that leaves it over
+the limit is refused, and so are `EXPIRE` and `RENAME`. A refused write stores nothing, and sending it again
+gives the same answer:
+
+| Protocol | Reply |
+|---|---|
+| RESP | `ERR write too large: ...` |
+| HTTP | `413 Request Entity Too Large` |
+| gRPC | `INVALID_ARGUMENT` |
+
+The limit is for each write. Dozens of writes near it at the same moment can still stop the cluster from
+taking writes, so send large values a few at a time. A single node does not have this limit.
+
 **Do not leave a cluster on mixed versions.** Each write now records the term its leader worked
 it out in, and a node skips one that was logged in a later term, because another leader may have
 taken writes in between. A node from before this change ignores that record and applies the write, so

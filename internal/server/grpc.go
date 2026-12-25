@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/skyoo2003/kvs/api/kvsv1"
+	"github.com/skyoo2003/kvs/internal/cluster"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
 
@@ -70,6 +71,9 @@ func (s *kvStoreServer) Put(_ context.Context, req *kvsv1.PutRequest) (*kvsv1.Pu
 	if err := s.store.Put(req.GetKey(), req.GetValue()); err != nil {
 		if errors.Is(err, kvs.ErrNotLeader) {
 			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
+		if errors.Is(err, cluster.ErrWriteTooLarge) {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
 		}
 
 		return nil, status.Error(codes.Internal, "failed to store key")

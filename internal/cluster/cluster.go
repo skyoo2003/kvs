@@ -8,6 +8,7 @@ package cluster
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -41,6 +42,12 @@ const (
 	// MaxAppendEntries, so a batch reaches a follower in one message and its disk in one flush.
 	maxBatch = 64
 
+	// maxEntry is how many bytes the Raft entry of one write may have, which is just under 9 MiB of plain
+	// text. Raft's decoder copies all it has read of an entry for every 256 KiB more, so the time it takes
+	// grows with the square of the size: 0.1 seconds here, and over 10 for a value of 128 MiB. That is
+	// past transportTimeout, so such an entry never arrives, and no write after it can overtake it.
+	maxEntry = 16 << 20
+
 	// transportPool and transportTimeout are what Raft's own examples use.
 	transportPool    = 3
 	transportTimeout = 10 * time.Second
@@ -54,6 +61,11 @@ const (
 // before the cluster confirmed it. The entry may still commit, so this is not a kvs.ErrNotLeader,
 // which tells a client that sending the write again is safe.
 var ErrOutcomeUnknown = errors.New("leadership lost mid-write: it may or may not have been applied")
+
+// ErrWriteTooLarge is what a write gets back when its Raft entry would be over maxEntry. Nothing was
+// proposed, and sending the write again gives the same answer.
+var ErrWriteTooLarge = errors.New("write too large: a cluster takes about 8 MiB of text in one, " +
+	"and a change to a list, hash, set or sorted set counts as the whole of it")
 
 // errStaleTerm is what applying an entry gives when it was worked out in an earlier term than the one
 // it was logged in. Every node skips it, so nothing changed anywhere.
@@ -376,7 +388,7 @@ func (n *Node) propose(batch []*write) int {
 	for i, w := range batch {
 		fns[i] = w.run
 	}
-	speculations := n.store.SpeculateBatch(fns)
+	speculations := n.store.SpeculateBatch(fns, checkSize)
 
 	futures := make([]raft.ApplyFuture, len(speculations))
 	for i, speculation := range speculations {
@@ -413,6 +425,21 @@ func (n *Node) propose(batch []*write) int {
 	}
 
 	return len(speculations)
+}
+
+// checkSize refuses a write whose entry would be over maxEntry. SpeculateBatch calls it, rather than propose
+// afterwards, so that the writes behind it in the batch are not worked out from one that never lands.
+func checkSize(lines [][]byte) error {
+	// What json.Marshal makes of lines: brackets, and each line in base64 with two quotes and a comma.
+	size := 1
+	for _, line := range lines {
+		size += base64.StdEncoding.EncodedLen(len(line)) + 3
+	}
+	if size > maxEntry {
+		return ErrWriteTooLarge
+	}
+
+	return nil
 }
 
 // outcome waits for one proposed entry and says what became of it.

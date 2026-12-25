@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/skyoo2003/kvs/internal/cluster"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
 
@@ -169,6 +170,10 @@ func (h *httpHandler) handlePut(w http.ResponseWriter, r *http.Request, key stri
 	if err := h.store.Put(key, *req.Value); err != nil {
 		if errors.Is(err, kvs.ErrNotLeader) {
 			writeJSONError(w, http.StatusConflict, err.Error())
+			return
+		}
+		if errors.Is(err, cluster.ErrWriteTooLarge) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, err.Error())
 			return
 		}
 

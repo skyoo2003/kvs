@@ -469,6 +469,108 @@ func TestAnAnswerDoesNotOutliveTheBatchItBuiltOn(t *testing.T) {
 	}
 }
 
+// The documented size is accepted, a larger one is refused, and either way the cluster takes the next write.
+func TestAWriteOverTheLimitIsRefusedByItself(t *testing.T) {
+	t.Parallel()
+
+	leader := waitForLeader(t, startCluster(t, 1))
+	for _, tt := range []struct {
+		size int
+		want error
+	}{
+		{8 << 20, nil},
+		{9 << 20, ErrWriteTooLarge},
+	} {
+		err := leader.store.Put("big", strings.Repeat("x", tt.size))
+		if !errors.Is(err, tt.want) || errors.Is(err, kvs.ErrNotLeader) {
+			t.Errorf("Put() of %d bytes error = %v, want %v", tt.size, err, tt.want)
+		}
+		if err := leader.store.Put("small", "x"); err != nil {
+			t.Errorf("Put() after one of %d bytes error = %v", tt.size, err)
+		}
+	}
+}
+
+func TestCheckSizeMeasuresTheEntry(t *testing.T) {
+	for size := maxEntry/4*3 - 12; size < maxEntry/4*3; size++ {
+		lines := [][]byte{make([]byte, size), {}, []byte("x")}
+		entry, err := json.Marshal(lines)
+		if err != nil {
+			t.Fatalf("Marshal() error = %v", err)
+		}
+		if got, want := checkSize(lines) != nil, len(entry) > maxEntry; got != want {
+			t.Errorf("checkSize() refuses an entry of %d bytes = %v, want %v", len(entry), got, want)
+		}
+	}
+}
+
+// The write after a refused one must not be worked out from a value that never lands.
+func TestAWriteOverTheLimitIsNotSeenByTheRestOfItsBatch(t *testing.T) {
+	t.Parallel()
+
+	node := startCluster(t, 1)[0]
+	waitForLeader(t, []*testNode{node})
+	if err := node.store.Put("greeting", "old"); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+
+	results := writeTogether(t, node, func(tx *kvs.Tx) error {
+		tx.Set("greeting", kvs.Entry{Value: strings.Repeat("x", maxEntry)})
+
+		return nil
+	}, func(tx *kvs.Tx) error {
+		entry, _ := tx.Get("greeting")
+		tx.Set("copy", kvs.Entry{Value: entry.Value})
+
+		return nil
+	})
+	if !errors.Is(results[0].err, ErrWriteTooLarge) || results[1].err != nil {
+		t.Fatalf("batch errors = %v, %v, want %v, nil", results[0].err, results[1].err, ErrWriteTooLarge)
+	}
+	for _, key := range []string{"greeting", "copy"} {
+		if got, err := node.store.Get(key); err != nil || got != "old" {
+			t.Errorf("Get(%s) = %.10v, %v, want old, nil", key, got, err)
+		}
+	}
+}
+
+// Logs from before the limit hold larger entries. They still apply, and what they stored can be deleted.
+func TestAnEntryFromBeforeTheLimitIsAppliedAndCanBeDeleted(t *testing.T) {
+	t.Parallel()
+
+	node := startCluster(t, 1)[0]
+	waitForLeader(t, []*testNode{node})
+	value := strings.Repeat("x", 9<<20)
+	lines, err := newStore().Speculate(func(tx *kvs.Tx) error {
+		tx.Set("big", kvs.Entry{Value: value})
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Speculate() error = %v", err)
+	}
+	payload, err := json.Marshal(lines)
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	if err := node.node.raft.ApplyLog(raft.Log{Data: payload}, 0).Error(); err != nil {
+		t.Fatalf("ApplyLog() error = %v", err)
+	}
+
+	node.stop(t)
+	node.restart(t)
+	waitForLeader(t, []*testNode{node})
+	node.mustEventuallyHold(t, "big", value)
+
+	if err := node.store.Put("big", value+"x"); !errors.Is(err, ErrWriteTooLarge) {
+		t.Errorf("Put() error = %v, want %v", err, ErrWriteTooLarge)
+	}
+	if err := node.store.Delete("big"); err != nil {
+		t.Errorf("Delete() error = %v", err)
+	}
+	node.mustNotHold(t, "big")
+}
+
 // Raft never answers an entry that is still in its queue when it stops, so a node has to be done with
 // its writes before it stops Raft, or whoever sent them waits forever.
 func TestCloseLeavesNoWriteWaiting(t *testing.T) {

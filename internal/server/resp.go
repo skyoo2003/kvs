@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/skyoo2003/kvs/internal/cluster"
 	"github.com/skyoo2003/kvs/internal/resp"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
@@ -387,6 +388,9 @@ func (c *respConn) writeFailure(err error) error {
 	// A write that arrived at the wrong node is not bad input: say where to take it instead.
 	if errors.Is(err, kvs.ErrNotLeader) {
 		return c.writer.WriteError(movedTo(err))
+	}
+	if errors.Is(err, cluster.ErrWriteTooLarge) {
+		return c.writer.WriteError("ERR " + err.Error())
 	}
 
 	return c.writer.WriteError(err.Error())

@@ -518,7 +518,7 @@ func (s *Store) Revision() int64 {
 // The store's write lock is held for the whole speculative pass, and the caller will hold it again to
 // apply.
 func (s *Store) Speculate(fn func(tx *Tx) error) ([][]byte, error) {
-	result := s.SpeculateBatch([]func(tx *Tx) error{fn})[0]
+	result := s.SpeculateBatch([]func(tx *Tx) error{fn}, nil)[0]
 
 	return result.Lines, result.Err
 }
@@ -537,9 +537,12 @@ type Speculation struct {
 // for each it ran. It stops after a write to a watched key, because a watch learns of a change only
 // when the change is applied: a later function asking its Watch would be told nothing had happened.
 //
+// check may refuse what a function would change, once it is encoded. That function fails with its error,
+// like one that returned it. Nil refuses nothing.
+//
 // Exported for internal/cluster to reach across the package boundary, and outside the v1
 // compatibility promise: see website/content/docs/compatibility.md.
-func (s *Store) SpeculateBatch(fns []func(tx *Tx) error) []Speculation {
+func (s *Store) SpeculateBatch(fns []func(tx *Tx) error, check func(lines [][]byte) error) []Speculation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -571,6 +574,9 @@ func (s *Store) SpeculateBatch(fns []func(tx *Tx) error) []Speculation {
 		var lines frame
 		if err == nil {
 			lines, err = s.encodeFrame(tx.pending)
+		}
+		if err == nil && check != nil {
+			err = check(lines)
 		}
 		if err != nil {
 			// Nobody will apply this one, so the functions after it must not see it.
