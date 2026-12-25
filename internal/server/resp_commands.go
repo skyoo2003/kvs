@@ -53,6 +53,7 @@ const (
 	respCmdType      = "TYPE"
 
 	respCmdHKeys            = "HKEYS"
+	respCmdHMSet            = "HMSET"
 	respCmdHVals            = "HVALS"
 	respCmdIncr             = "INCR"
 	respCmdLPop             = "LPOP"
@@ -213,6 +214,7 @@ func respHashCommands() map[string]respCommand {
 		respCmdHKeys:   {run: (*respConn).cmdHGetAll, minArgs: 2, maxArgs: 2},
 		"HLEN":         {run: (*respConn).cmdHLen, minArgs: 2, maxArgs: 2},
 		"HMGET":        {run: (*respConn).cmdHMGet, minArgs: 3, maxArgs: -1},
+		respCmdHMSet:   {run: (*respConn).cmdHSet, minArgs: 4, maxArgs: -1},
 		"HSCAN":        {run: (*respConn).cmdHScan, minArgs: 3, maxArgs: -1},
 		"HSET":         {run: (*respConn).cmdHSet, minArgs: 4, maxArgs: -1},
 		"HSETNX":       {run: (*respConn).cmdHSetNX, minArgs: 4, maxArgs: 4},

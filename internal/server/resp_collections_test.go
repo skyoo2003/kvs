@@ -3,6 +3,7 @@ package server
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/skyoo2003/kvs/pkg/kvs"
@@ -249,6 +250,27 @@ func TestRESPSortedSetAddOptions(t *testing.T) {
 	client.do("-"+errRESPNoIncrOption.Error()+respCRLF, "ZADD", "z", "INCR", "1", "m")
 	client.do("-"+errRESPNotFloat.Error()+respCRLF, "ZADD", "z", "abc", "m")
 	client.do("-ERR wrong number of arguments for 'zadd' command"+respCRLF, "ZADD", "z", "NX", "1")
+}
+
+// respArray is the reply that carries items as bulk strings.
+func respArray(items ...string) string {
+	var b strings.Builder
+	b.WriteString("*" + itoa(len(items)) + respCRLF)
+	for _, item := range items {
+		b.WriteString("$" + itoa(len(item)) + respCRLF + item + respCRLF)
+	}
+
+	return b.String()
+}
+
+func TestRESPHMSetAnswersOK(t *testing.T) {
+	client := newRESPClient(t, kvs.NewStore())
+
+	client.do("+OK"+respCRLF, "hmset", "h", "a", "1", "b", "2", "a", "3")
+	client.do(respArray("3", "2"), "HMGET", "h", "a", "b")
+	client.do("-ERR wrong number of arguments for 'hmset' command"+respCRLF, "HMSET", "h", "a", "1", "b")
+	client.do("+OK"+respCRLF, "SET", "str", "v")
+	client.do("-"+respErrWrongType+respCRLF, "HMSET", "str", "a", "1")
 }
 
 // TestRESPSortedSetOrdersTiesByMember covers the tie rule: equal scores order
