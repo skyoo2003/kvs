@@ -75,7 +75,8 @@ func TestOnlyTheLeaderTakesWrites(t *testing.T) {
 			t.Fatalf("follower pointed at %v, want %s", notLeader, leader.id)
 		}
 
-		// Reads are fine on any node.
+		// Reads are fine on any node that has caught up.
+		eventually(t, node.id+" to answer reads", func() bool { return !node.store.Loading() })
 		if _, err := node.store.Get("greeting"); !errors.Is(err, kvs.ErrKeyNotFound) {
 			t.Fatalf("Get() on a follower error = %v, want %v", err, kvs.ErrKeyNotFound)
 		}

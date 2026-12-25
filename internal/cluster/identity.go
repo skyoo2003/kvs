@@ -75,6 +75,8 @@ type guardedTransport struct {
 
 	// admit is set, once, by guard. Until then messages wait.
 	admit func(cluster string) error
+	// learn is set with it, and sees what a leader sends once it is admitted.
+	learn func(request *raft.AppendEntriesRequest)
 	ready chan struct{}
 
 	closing sync.Once
@@ -88,9 +90,10 @@ func newGuardedTransport(inner *raft.NetworkTransport, id *identity) *guardedTra
 	}
 }
 
-// guard starts letting messages through, those that admit has no objection to.
-func (t *guardedTransport) guard(admit func(cluster string) error) {
-	t.admit = admit
+// guard starts letting messages through, those that admit has no objection to. learn is called from one
+// goroutine only.
+func (t *guardedTransport) guard(admit func(cluster string) error, learn func(*raft.AppendEntriesRequest)) {
+	t.admit, t.learn = admit, learn
 	close(t.ready)
 
 	go func() {
@@ -99,6 +102,9 @@ func (t *guardedTransport) guard(admit func(cluster string) error) {
 			case rpc := <-t.NetworkTransport.Consumer():
 				if !t.admitted(rpc) {
 					continue
+				}
+				if request, ok := rpc.Command.(*raft.AppendEntriesRequest); ok {
+					t.learn(request)
 				}
 				select {
 				case t.rpcs <- rpc:
