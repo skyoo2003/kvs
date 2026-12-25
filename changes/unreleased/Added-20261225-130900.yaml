@@ -1,5 +1,0 @@
-kind: Added
-body: '`GET /readyz` answers 503 on a node that takes no writes and knows no leader, such as one cut off from the majority or one whose log failed.'
-time: 2026-12-25T13:09:00.000000+09:00
-custom:
-  Issue: "323"

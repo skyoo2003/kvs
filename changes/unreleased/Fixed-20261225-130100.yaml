@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'A second kvs on the same `--data-dir` is refused. It used to replace the log of the first one, whose later writes were acknowledged and then lost at the next start.'
-time: 2026-12-25T13:01:00.000000+09:00
-custom:
-  Issue: "315"

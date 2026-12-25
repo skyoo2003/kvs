@@ -1,5 +1,0 @@
-kind: Security
-body: 'A client that has not authenticated can send at most 10 arguments of 16 KiB. One command may carry 1 GiB, and the replies of one EXEC or script 512 MiB. Memory was unbounded before.'
-time: 2026-12-25T13:03:00.000000+09:00
-custom:
-  Issue: "317"

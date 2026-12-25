@@ -1,5 +1,0 @@
-kind: Security
-body: 'The released binaries are built with Go 1.26.12 instead of 1.26.0, which had 34 known vulnerabilities in the parts of the standard library that kvs calls.'
-time: 2026-12-25T21:30:00.000000+09:00
-custom:
-  Issue: "328"

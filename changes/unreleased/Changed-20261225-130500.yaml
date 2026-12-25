@@ -1,5 +1,0 @@
-kind: Changed
-body: 'The log has checksums (data format 4). kvs refuses to start on a log damaged before its last write, and a crash no longer leaves half a transaction. Older versions cannot open the directory afterwards.'
-time: 2026-12-25T13:05:00.000000+09:00
-custom:
-  Issue: "319"

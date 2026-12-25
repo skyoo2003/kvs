@@ -1,3 +1,30 @@
+## [v1.3.0](https://github.com/skyoo2003/kvs/releases/tag/v1.3.0) - 2026-12-26
+### Added
+* `GET /readyz` answers 503 on a node that takes no writes and knows no leader, such as one cut off from the majority or one whose log failed. ([#323](https://github.com/skyoo2003/kvs/issues/323))
+* `kvs recover` makes a new cluster out of the data directory of one node when the majority is lost for good. Until now that data could not be read any more. It also turns a copy of a stopped follower into a backup. ([#340](https://github.com/skyoo2003/kvs/issues/340))
+* `ZREMRANGEBYSCORE`, `ZPOPMIN`, `HMSET`, `LIMIT` on `ZRANGEBYSCORE`, `BYSCORE`, `REV` and `LIMIT` on `ZRANGE`, and `NX`, `XX`, `GT` and `LT` on the `EXPIRE` family, which rate limiters and delayed queues use. ([#333](https://github.com/skyoo2003/kvs/issues/333))
+* `INFO` lists the members of a cluster with the ids that `KVS.LEAVE` takes, how far the node has come, and when a follower last heard from a leader. On a single node it says whether the log still takes writes. ([#338](https://github.com/skyoo2003/kvs/issues/338))
+* RESP3, so node-redis and valkey-glide connect without settings. go-redis and others that fell back to RESP2 now use it too, and raw replies, as from `Do()`, become maps and floats as with Redis. rueidis still needs `DisableCache: true`. ([#339](https://github.com/skyoo2003/kvs/issues/339))
+### Changed
+* The log has checksums (data format 4). kvs refuses to start on a log damaged before its last write, and a crash no longer leaves half a transaction. Older versions cannot open the directory afterwards. ([#319](https://github.com/skyoo2003/kvs/issues/319))
+* Adding `--raft-addr` to a directory with single-node data, or dropping it from a cluster's, is refused. kvs used to start empty without a word. ([#324](https://github.com/skyoo2003/kvs/issues/324))
+### Fixed
+* Running out of file descriptors no longer stops the server. The RESP listener waits and accepts again, where it used to end the process along with HTTP and gRPC. ([#314](https://github.com/skyoo2003/kvs/issues/314))
+* A second kvs on the same `--data-dir` is refused. It used to replace the log of the first one, whose later writes were acknowledged and then lost at the next start. ([#315](https://github.com/skyoo2003/kvs/issues/315))
+* When kvs cannot read its log to the end, it now keeps the original as `kvs.log.damaged-<time>`. Damage in the middle used to erase every write after it for good. ([#316](https://github.com/skyoo2003/kvs/issues/316))
+* Every cluster has an id, and its nodes refuse others. A first node that lost its disk used to start a new cluster on its old address, and the two histories mixed without an error. ([#318](https://github.com/skyoo2003/kvs/issues/318))
+* The 5 second limit now also stops a script inside `string.find`, `match`, `gmatch` or `gsub`. A short pattern could hold up every write for minutes. ([#320](https://github.com/skyoo2003/kvs/issues/320))
+* A cluster node that cannot apply a write the others agreed on now stops with an error. It used to go on with different data. ([#322](https://github.com/skyoo2003/kvs/issues/322))
+* A restarted cluster node refuses reads until it has caught up: `LOADING`, `503` or `UNAVAILABLE`, and 503 from `/readyz`. It used to answer that existing keys do not exist, for as long as there was no majority. ([#334](https://github.com/skyoo2003/kvs/issues/334))
+* A very large write, or many large ones at once, no longer stops a cluster. A cluster now refuses a write over about 8 MiB of text or 3 MiB of binary data, also in sizes that used to work. A list, hash, set or sorted set counts whole with each change. ([#335](https://github.com/skyoo2003/kvs/issues/335))
+* kvs starts with `--data-dir` on Windows. No release so far did: flushing the data directory, and renaming the new log over the open old one, both ended in `Access is denied`. ([#341](https://github.com/skyoo2003/kvs/issues/341))
+### Security
+* A client that has not authenticated can send at most 10 arguments of 16 KiB. One command may carry 1 GiB, and the replies of one EXEC or script 512 MiB. Memory was unbounded before. ([#317](https://github.com/skyoo2003/kvs/issues/317))
+* `http_grpc_password` puts a password on HTTP and gRPC, sent as `Authorization: Bearer`. kvs now warns at startup when only `resp_password` is set and either of them, which serve the same data, listens beyond loopback. ([#332](https://github.com/skyoo2003/kvs/issues/332))
+* The released binaries are built with Go 1.26.12 instead of 1.26.0, which had 34 known vulnerabilities in the parts of the standard library that kvs calls. ([#328](https://github.com/skyoo2003/kvs/issues/328))
+### Documentation
+* The documentation says how to read a value that is certainly current in a cluster, and that the Raft port has neither a password nor encryption. ([#321](https://github.com/skyoo2003/kvs/issues/321))
+* The documentation says how to back up a single node while it runs, and that kvs is not a store for job queues such as Celery, RQ and BullMQ. ([#329](https://github.com/skyoo2003/kvs/issues/329))
 ## [v1.2.0](https://github.com/skyoo2003/kvs/releases/tag/v1.2.0) - 2026-12-24
 ### Added
 * `KVS.LEAVE <node-id>` removes a cluster member, so a node that is not coming back stops counting towards the majority. ([#292](https://github.com/skyoo2003/kvs/issues/292))
