@@ -576,6 +576,20 @@ func TestEntryWithoutATermIsApplied(t *testing.T) {
 	}
 }
 
+// An entry only some nodes can apply, such as one from a newer version, must not be passed over by the rest.
+func TestAnEntryThatCannotBeAppliedStopsTheNode(t *testing.T) {
+	payload, err := json.Marshal([][]byte{[]byte(`{"op":"from-the-future","key":"greeting"}`)})
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Error("Apply() returned, want a panic")
+		}
+	}()
+	(&fsm{store: newStore()}).Apply(&raft.Log{Index: 7, Term: 3, Data: payload})
+}
+
 // handOver moves the leadership from one node to another and waits until it has arrived.
 func handOver(t *testing.T, from, to *testNode) {
 	t.Helper()

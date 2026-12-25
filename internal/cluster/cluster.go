@@ -428,8 +428,7 @@ func (n *Node) outcome(future raft.ApplyFuture) (int64, error) {
 		return 0, fmt.Errorf("replicate write: %w", err)
 	}
 
-	// The FSM reports what applying the frame did: the revision it landed at, or the error that
-	// stopped it, which is where a decode failure surfaces.
+	// The FSM reports what applying the frame did: the revision it landed at, or that it was skipped.
 	switch result := future.Response().(type) {
 	case error:
 		if errors.Is(result, errStaleTerm) {
@@ -630,35 +629,46 @@ type fsm struct {
 	identity *identity
 }
 
+// Apply stops the process when it cannot do what the cluster agreed on. Raft would go on to the next entry,
+// and only whoever sent the write hears of an error, so this node would keep other data than the rest and
+// answer reads from it.
 func (f *fsm) Apply(entry *raft.Log) interface{} {
-	// Entries written before kvs recorded the term carry none and are applied as they always were.
-	if len(entry.Extensions) == 8 && binary.BigEndian.Uint64(entry.Extensions) != entry.Term {
-		return errStaleTerm
+	rev, err := f.apply(entry)
+	if err != nil && !errors.Is(err, errStaleTerm) {
+		panic(fmt.Sprintf("kvs: this node cannot apply entry %d, which its cluster agreed on, and stops rather than "+
+			"go on with different data. If other nodes run a newer kvs, upgrade this one: %v", entry.Index, err))
 	}
-
-	// Only proposeIdentity puts more than the term there.
-	if len(entry.Extensions) > 8 {
-		if err := f.identity.adopt(string(entry.Extensions[8:])); err != nil {
-			return err
-		}
-
-		return f.store.Revision()
-	}
-
-	var lines [][]byte
-	if err := json.Unmarshal(entry.Data, &lines); err != nil {
-		return fmt.Errorf("decode frame: %w", err)
-	}
-
-	// The entry's index is the write's revision: every node applies the same entry at the same
-	// index, however far behind it was or whichever snapshot it started from.
-	//nolint:gosec // A Raft index counts log entries and stays far below 2^63.
-	rev, err := f.store.ApplyReplicated(int64(entry.Index), lines)
 	if err != nil {
 		return err
 	}
 
 	return rev
+}
+
+func (f *fsm) apply(entry *raft.Log) (int64, error) {
+	// Entries written before kvs recorded the term carry none and are applied as they always were.
+	if len(entry.Extensions) == 8 && binary.BigEndian.Uint64(entry.Extensions) != entry.Term {
+		return 0, errStaleTerm
+	}
+
+	// Only proposeIdentity puts more than the term there.
+	if len(entry.Extensions) > 8 {
+		if err := f.identity.adopt(string(entry.Extensions[8:])); err != nil {
+			return 0, err
+		}
+
+		return f.store.Revision(), nil
+	}
+
+	var lines [][]byte
+	if err := json.Unmarshal(entry.Data, &lines); err != nil {
+		return 0, fmt.Errorf("decode frame: %w", err)
+	}
+
+	// The entry's index is the write's revision: every node applies the same entry at the same
+	// index, however far behind it was or whichever snapshot it started from.
+	//nolint:gosec // A Raft index counts log entries and stays far below 2^63.
+	return f.store.ApplyReplicated(int64(entry.Index), lines)
 }
 
 func (f *fsm) Snapshot() (raft.FSMSnapshot, error) {
