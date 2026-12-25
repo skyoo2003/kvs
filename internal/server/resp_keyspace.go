@@ -228,12 +228,65 @@ func (c *respConn) cmdTTL(args [][]byte) error {
 	return c.writer.WriteInt(result)
 }
 
+// respExpireOptions holds the conditions the EXPIRE family accepts.
+type respExpireOptions struct {
+	nx      bool
+	xx      bool
+	greater bool
+	less    bool
+}
+
+func parseExpireOptions(args [][]byte) (respExpireOptions, error) {
+	var opts respExpireOptions
+
+	for _, arg := range args {
+		switch respUpper(arg) {
+		case respOptNX:
+			opts.nx = true
+		case respOptXX:
+			opts.xx = true
+		case respOptGT:
+			opts.greater = true
+		case respOptLT:
+			opts.less = true
+		default:
+			return opts, respWireError("ERR Unsupported option " + string(arg))
+		}
+	}
+
+	if opts.nx && (opts.xx || opts.greater || opts.less) {
+		return opts, errRESPExpireNX
+	}
+	if opts.greater && opts.less {
+		return opts, errRESPExpireGTLT
+	}
+
+	return opts, nil
+}
+
+// allows reports whether a key that expires at current may expire at next instead. A key without an
+// expiry counts as one that never expires. Redis keeps milliseconds, so they are what is compared.
+func (o respExpireOptions) allows(current, next time.Time) bool {
+	if current.IsZero() {
+		return !o.xx && !o.greater
+	}
+
+	return !o.nx &&
+		(!o.greater || next.UnixMilli() > current.UnixMilli()) &&
+		(!o.less || next.UnixMilli() < current.UnixMilli())
+}
+
 // cmdExpire handles EXPIRE, PEXPIRE, EXPIREAT, and PEXPIREAT. The command name selects the
 // unit and whether the argument is relative or absolute.
 func (c *respConn) cmdExpire(args [][]byte) error {
 	unit, ok := respExpireUnits[strings.ToUpper(string(args[0]))]
 	if !ok {
 		return c.writer.WriteError(respErrSyntax)
+	}
+
+	opts, err := parseExpireOptions(args[3:])
+	if err != nil {
+		return c.writeFailure(err)
 	}
 
 	amount, err := strconv.ParseInt(string(args[2]), 10, 64)
@@ -252,6 +305,9 @@ func (c *respConn) cmdExpire(args [][]byte) error {
 		}
 
 		at, _ := respExpiryAt(unit, amount, tx.Now())
+		if !opts.allows(entry.ExpiresAt, at) {
+			return nil
+		}
 		// An expiry already in the past deletes the key outright, as Redis does.
 		if !at.After(tx.Now()) {
 			tx.Delete(string(args[1]))

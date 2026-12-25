@@ -5,8 +5,8 @@ weight: 4
 
 # Redis and Valkey compatible API
 
-kvs speaks RESP2, the protocol Redis and Valkey clients use, so existing tooling connects
-without a shim: `redis-cli`, `redis-benchmark`, `go-redis`, and any other RESP2 client.
+kvs speaks RESP2 and RESP3, the protocols Redis and Valkey clients use, so existing tooling connects
+without a shim: `redis-cli`, `redis-benchmark`, `go-redis`, `node-redis`, and other clients.
 
 All three protocols share one keyspace. A key written over RESP is readable over the HTTP
 and gRPC APIs and the other way round.
@@ -57,6 +57,9 @@ resp_addr: ":6379"
 resp_password: "s3cret"
 ```
 
+This password covers the Redis API only. HTTP and gRPC serve the same data and stay open until you set
+[`http_grpc_password`](../http-api/#authentication) too.
+
 Until a client has authenticated, one command may carry at most 10 arguments of 16 KiB each, as in
 Redis, and anything larger is a protocol error that closes the connection. So a client without the
 password cannot fill the server's memory.
@@ -90,10 +93,12 @@ docker run -p 6379:6379 -e KVS_RESP_ADDR=:6379 -e KVS_RESP_PASSWORD=s3cret \
 `COPY` `DBSIZE` `DEL` `EXISTS` `EXPIRE` `EXPIREAT` `FLUSHALL` `FLUSHDB` `KEYS` `PERSIST`
 `PEXPIRE` `PEXPIREAT` `PTTL` `RANDOMKEY` `RENAME` `RENAMENX` `SCAN` `TTL` `TYPE` `UNLINK`
 
+`EXPIRE`, `PEXPIRE`, `EXPIREAT`, and `PEXPIREAT` accept `NX`, `XX`, `GT`, and `LT`.
+
 ### Hashes
 
-`HDEL` `HEXISTS` `HGET` `HGETALL` `HINCRBY` `HINCRBYFLOAT` `HKEYS` `HLEN` `HMGET` `HSCAN`
-`HSET` `HSETNX` `HVALS`
+`HDEL` `HEXISTS` `HGET` `HGETALL` `HINCRBY` `HINCRBYFLOAT` `HKEYS` `HLEN` `HMGET` `HMSET`
+`HSCAN` `HSET` `HSETNX` `HVALS`
 
 ### Lists
 
@@ -107,10 +112,11 @@ docker run -p 6379:6379 -e KVS_RESP_ADDR=:6379 -e KVS_RESP_PASSWORD=s3cret \
 
 ### Sorted sets
 
-`ZADD` `ZCARD` `ZCOUNT` `ZINCRBY` `ZMSCORE` `ZRANGE` `ZRANGEBYSCORE` `ZRANK` `ZREM`
-`ZREVRANGE` `ZREVRANGEBYSCORE` `ZREVRANK` `ZSCAN` `ZSCORE`
+`ZADD` `ZCARD` `ZCOUNT` `ZINCRBY` `ZMSCORE` `ZPOPMIN` `ZRANGE` `ZRANGEBYSCORE` `ZRANK` `ZREM`
+`ZREMRANGEBYSCORE` `ZREVRANGE` `ZREVRANGEBYSCORE` `ZREVRANK` `ZSCAN` `ZSCORE`
 
-`ZADD` accepts `NX`, `XX`, `CH`, `GT`, and `LT`.
+`ZADD` accepts `NX`, `XX`, `CH`, `GT`, and `LT`. `ZRANGE` accepts `BYSCORE`, `REV`, `LIMIT`, and
+`WITHSCORES`, and `ZRANGEBYSCORE` and `ZREVRANGEBYSCORE` accept `LIMIT` and `WITHSCORES`.
 
 ### Transactions
 
@@ -178,8 +184,12 @@ write takes [about 8 MiB](../clustering/#what-it-does-not), and a larger one is 
 **One keyspace.** `SELECT` accepts only index 0, and `FLUSHDB` and `FLUSHALL` do the same
 thing.
 
-**RESP2 only.** `HELLO 3` answers `NOPROTO`, which every client reads as a signal to fall
-back. go-redis asks for RESP3 by default and downgrades on its own.
+**RESP3 without client-side caching.** `HELLO 3` switches a connection to RESP3, and each command then
+answers with the type Redis gives it. `CLIENT TRACKING` answers an error, so rueidis, which asks for it
+by default, needs `DisableCache: true`.
+
+**Not a store for job queues.** Celery, RQ, and BullMQ use blocking commands, streams, or scripts that
+kvs does not have. Locks and counters work.
 
 **`SCAN` cursors are opaque handles, not offsets.** The keyspace walk is paged and honours
 `COUNT`, and a cursor identifies the last key a call reached rather than a position, so
@@ -218,6 +228,9 @@ so a client that already follows redirections needs no changes. During an electi
 leader yet and the reply is `CLUSTERDOWN` instead. Reads are answered by any node and may be
 behind the leader. [Durability and Clustering](../clustering/) says how to read a value that is certainly
 current.
+
+**A cluster node that has just started answers reads with `LOADING`,** like a Redis that is still reading
+its data, until it has caught up with the cluster. `INFO` works meanwhile and reports `loading:1`.
 
 **`INFO` says which node you reached.** In a cluster the leader reports `role:master` and counts
 the others as `connected_slaves`; a follower reports `role:slave` and names the leader in
@@ -262,6 +275,10 @@ decodes to `cjson.null` rather than to nil, so it neither ends the array it sits
 the key it is under. A value with no JSON spelling, a function or a table holding itself, is an
 error rather than a wrong answer. Bytes that are not valid UTF-8 pass through both unchanged.
 
+A script reads the replies of `redis.call` as RESP2 whatever its client speaks, and there is no
+`redis.setresp`. A script can answer a RESP3 client with `{double=...}`, `{map=...}`, or `{set=...}`, as
+in Redis. A RESP2 client gets an empty array for those tables.
+
 The script cache holds up to **16 MiB**. Past that `EVAL` still runs the script and only skips
 caching it, which costs the client the `EVALSHA` shortcut rather than the command, while
 `SCRIPT LOAD` reports an error because caching is all it was asked to do. `SCRIPT FLUSH`
@@ -270,7 +287,7 @@ releases the budget.
 ## Not implemented
 
 Functions (`FCALL`), keyspace notifications, streams, blocking commands (`BLPOP` and friends),
-ACLs beyond a single password, RESP3 push and attribute types, `MONITOR`, `OBJECT`, bit
+ACLs beyond a single password, client-side caching (`CLIENT TRACKING`), `MONITOR`, `OBJECT`, bit
 operations, `GEO`, and HyperLogLog.
 
 **Redis's replication and cluster commands** are absent — `REPLICAOF`, `SLAVEOF`, `WAIT`, and
@@ -285,8 +302,6 @@ is written as part of each write and compacted at startup and as it grows.
 `SCRIPT KILL` and the `_RO` script variants are absent too, as is the `cmsgpack` library inside
 a script.
 
-`ZADD` with `INCR` and the `NX`, `XX`, `GT`, and `LT` options on `EXPIRE` are also absent, as is
-`LIMIT` on `ZRANGEBYSCORE` and `ZREVRANGEBYSCORE`. `ZRANGE` takes positions only, so its
-`BYSCORE`, `BYLEX`, and `REV` forms are absent too; `ZRANGEBYSCORE` and `ZREVRANGE` cover them.
+`ZADD` with `INCR` and `ZRANGE` with `BYLEX` are also absent.
 Anything unimplemented answers with an error, so a client discovers it rather than getting a
 wrong result.

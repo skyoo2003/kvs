@@ -3,6 +3,7 @@ package server
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/skyoo2003/kvs/pkg/kvs"
@@ -249,6 +250,126 @@ func TestRESPSortedSetAddOptions(t *testing.T) {
 	client.do("-"+errRESPNoIncrOption.Error()+respCRLF, "ZADD", "z", "INCR", "1", "m")
 	client.do("-"+errRESPNotFloat.Error()+respCRLF, "ZADD", "z", "abc", "m")
 	client.do("-ERR wrong number of arguments for 'zadd' command"+respCRLF, "ZADD", "z", "NX", "1")
+}
+
+// respArray is the reply that carries items as bulk strings.
+func respArray(items ...string) string {
+	var b strings.Builder
+	b.WriteString("*" + itoa(len(items)) + respCRLF)
+	for _, item := range items {
+		b.WriteString("$" + itoa(len(item)) + respCRLF + item + respCRLF)
+	}
+
+	return b.String()
+}
+
+// The replies in this table are the ones redis-server gave.
+func TestRESPSortedSetRanges(t *testing.T) {
+	client := newRESPClient(t, kvs.NewStore())
+	client.do(":6"+respCRLF, "ZADD", "z", "1", "a", "2", "c", "2", "b", "3", "d", "-inf", "low", "inf", "top")
+	client.do("+OK"+respCRLF, "SET", "str", "v")
+
+	syntax, byRank := "-"+respErrSyntax+respCRLF, "-"+errRESPLimitByRank.Error()+respCRLF
+	for _, test := range []struct {
+		command string
+		want    string
+	}{
+		{"ZRANGEBYSCORE z -inf +inf LIMIT 1 2", respArray("a", "b")},
+		{"ZRANGEBYSCORE z (1 (3 limit 0 1 withscores", respArray("b", "2")},
+		{"ZRANGEBYSCORE z 1 3 WITHSCORES LIMIT 3 9", respArray("d", "3")},
+		{"ZRANGEBYSCORE z 1 3 LIMIT 1 -1", respArray("b", "c", "d")},
+		{"ZRANGEBYSCORE z 1 3 LIMIT 1 -7", respArray("b", "c", "d")},
+		{"ZRANGEBYSCORE z 1 3 LIMIT 0 0", respArray()},
+		{"ZRANGEBYSCORE z 1 3 LIMIT -1 2", respArray()},
+		{"ZRANGEBYSCORE z 1 3 LIMIT 4 2", respArray()},
+		{"ZRANGEBYSCORE z 1 3 LIMIT 0 1 LIMIT 1 1", respArray("b")},
+		{"ZRANGEBYSCORE z 3 1", respArray()},
+		{"ZREVRANGEBYSCORE z +inf -inf LIMIT 1 3", respArray("d", "c", "b")},
+		{"ZRANGEBYSCORE z 1 3 LIMIT 0", syntax},
+		{"ZRANGEBYSCORE z 1 3 LIMIT 0 x", "-" + respErrNotInteger + respCRLF},
+		{"ZRANGEBYSCORE z x 3 LIMIT 0 x", "-" + respErrNotInteger + respCRLF},
+		{"ZRANGEBYSCORE z x 3", "-" + errRESPMinMaxFloat.Error() + respCRLF},
+		{"ZRANGEBYSCORE z 1 3 REV", syntax},
+		{"ZRANGEBYSCORE z 1 3 BYSCORE", syntax},
+		{"ZRANGEBYSCORE str 1 3 LIMIT 0 1", "-" + respErrWrongType + respCRLF},
+		{"ZRANGEBYSCORE none 1 3 LIMIT 0 1", respArray()},
+
+		{"ZRANGE z 1 3 BYSCORE", respArray("a", "b", "c", "d")},
+		{"zrange z (3 1 byscore rev limit 0 2 withscores", respArray("c", "2", "b", "2")},
+		{"ZRANGE z 1 3 BYSCORE REV", respArray()},
+		{"ZRANGE z 0 1 REV", respArray("top", "d")},
+		{"ZRANGE z -2 -1 REV WITHSCORES", respArray("a", "1", "low", "-inf")},
+		{"ZRANGE z 9 10", respArray()},
+		{"ZRANGE z 0 1 LIMIT 0 1", byRank},
+		{"ZRANGE z 0 1 LIMIT 0 -2", byRank},
+		{"ZRANGE z 0 1 LIMIT 0 -1", respArray("low", "a")},
+		{"ZREVRANGE z 0 1 LIMIT 0 1", byRank},
+		{"ZREVRANGE z 0 1 REV", syntax},
+		{"ZREVRANGE z 0 1 BYSCORE", syntax},
+		{"ZRANGE z 0 1 REV REV", syntax},
+		{"ZRANGE z 0 1 BYSCORE BYSCORE", syntax},
+		{"ZRANGE z 0 1 BYSCORE NX", syntax},
+		{"ZRANGE z (1 3", "-" + respErrNotInteger + respCRLF},
+		{"ZRANGE str 1 3 BYSCORE", "-" + respErrWrongType + respCRLF},
+	} {
+		t.Run(test.command, func(t *testing.T) {
+			client.do(test.want, strings.Fields(test.command)...)
+		})
+	}
+}
+
+func TestRESPSortedSetRemovals(t *testing.T) {
+	client := newRESPClient(t, kvs.NewStore())
+	client.do("+OK"+respCRLF, "SET", "str", "v")
+
+	for _, test := range []struct {
+		command string
+		want    string
+		left    []string
+	}{
+		{"ZREMRANGEBYSCORE z -inf (2", ":1" + respCRLF, []string{"b", "c", "d"}},
+		{"ZREMRANGEBYSCORE z 2 (3", ":2" + respCRLF, []string{"a", "d"}},
+		{"ZREMRANGEBYSCORE z (3 +inf", ":0" + respCRLF, []string{"a", "b", "c", "d"}},
+		{"ZREMRANGEBYSCORE z 3 1", ":0" + respCRLF, []string{"a", "b", "c", "d"}},
+		{"ZREMRANGEBYSCORE z -inf +inf", ":4" + respCRLF, nil},
+		{"ZREMRANGEBYSCORE z 1 x", "-" + errRESPMinMaxFloat.Error() + respCRLF, []string{"a", "b", "c", "d"}},
+		{"ZREMRANGEBYSCORE none 1 2", ":0" + respCRLF, []string{"a", "b", "c", "d"}},
+		{"ZREMRANGEBYSCORE str 1 2", "-" + respErrWrongType + respCRLF, []string{"a", "b", "c", "d"}},
+		{"ZPOPMIN z", respArray("a", "1"), []string{"b", "c", "d"}},
+		{"ZPOPMIN z 3", respArray("a", "1", "b", "2", "c", "2"), []string{"d"}},
+		{"ZPOPMIN z 9", respArray("a", "1", "b", "2", "c", "2", "d", "3"), nil},
+		{"ZPOPMIN z 0", respArray(), []string{"a", "b", "c", "d"}},
+		{"ZPOPMIN z -1", "-" + errRESPRange.Error() + respCRLF, []string{"a", "b", "c", "d"}},
+		{"ZPOPMIN z x", "-" + errRESPRange.Error() + respCRLF, []string{"a", "b", "c", "d"}},
+		{"ZPOPMIN z 1 2", "-" + respErrSyntax + respCRLF, []string{"a", "b", "c", "d"}},
+		{"ZPOPMIN none", respArray(), []string{"a", "b", "c", "d"}},
+		{"ZPOPMIN str 0", "-" + respErrWrongType + respCRLF, []string{"a", "b", "c", "d"}},
+	} {
+		t.Run(test.command, func(t *testing.T) {
+			client.readLineFor("DEL", "z")
+			client.do(":4"+respCRLF, "ZADD", "z", "1", "a", "2", "c", "2", "b", "3", "d")
+			client.do(test.want, strings.Fields(test.command)...)
+			client.do(respArray(test.left...), "ZRANGE", "z", "0", "-1")
+			// Losing the last member removes the key.
+			client.do(":"+itoa(min(len(test.left), 1))+respCRLF, "EXISTS", "z")
+		})
+	}
+
+	// The order that is kept after a pop has to notice a later change.
+	client.do(":3"+respCRLF, "ZADD", "q", "1", "a", "2", "b", "3", "c")
+	client.do(respArray("a", "1"), "ZPOPMIN", "q")
+	client.do(":1"+respCRLF, "ZADD", "q", "0", "z")
+	client.do(respArray("z", "b", "c"), "ZRANGE", "q", "0", "-1")
+}
+
+func TestRESPHMSetAnswersOK(t *testing.T) {
+	client := newRESPClient(t, kvs.NewStore())
+
+	client.do("+OK"+respCRLF, "hmset", "h", "a", "1", "b", "2", "a", "3")
+	client.do(respArray("3", "2"), "HMGET", "h", "a", "b")
+	client.do("-ERR wrong number of arguments for 'hmset' command"+respCRLF, "HMSET", "h", "a", "1", "b")
+	client.do("+OK"+respCRLF, "SET", "str", "v")
+	client.do("-"+respErrWrongType+respCRLF, "HMSET", "str", "a", "1")
 }
 
 // TestRESPSortedSetOrdersTiesByMember covers the tie rule: equal scores order

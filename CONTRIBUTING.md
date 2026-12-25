@@ -18,7 +18,7 @@ Thanks for your interest in contributing!
 ├── internal/server/    # HTTP, gRPC, and RESP server implementations
 ├── internal/cluster/   # Raft membership, kept out of the library API
 ├── api/kvsv1/          # Generated protobuf/gRPC code
-├── internal/resp/      # Private RESP2 wire protocol codec
+├── internal/resp/      # Private RESP2 and RESP3 wire protocol codec
 ├── website/            # Hugo documentation site
 └── changes/            # Changelog fragments (Changie)
 ```

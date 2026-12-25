@@ -29,6 +29,9 @@ make soak            # 5 minutes of load with a node restarted every 30 seconds
 make soak SOAK=4h    # the full run the numbers on the clustering page come from
 ```
 
+CI runs 15 minutes of it every Monday. Run the `Soak` workflow by hand on a branch that changes the
+version of `hashicorp/raft`.
+
 Benchmarks are opt-in too. `make memtier` needs `memtier_benchmark` and `redis-cli` on `PATH`
 (`brew install memtier_benchmark redis`):
 

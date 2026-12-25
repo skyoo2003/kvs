@@ -78,8 +78,8 @@ start_node() {
     set -- "$@" --raft-addr "127.0.0.1:$(raft_port "$i")"
     [ "$i" = 0 ] || set -- "$@" --join "127.0.0.1:$(resp_port 0)"
   fi
-  # KVS_* would silently fill in any flag not passed, so only the password goes through.
-  env -u KVS_DATA_DIR -u KVS_RAFT_ADDR -u KVS_JOIN -u KVS_NODE_ID \
+  # KVS_* would silently fill in any flag not passed, so only the RESP password goes through.
+  env -u KVS_DATA_DIR -u KVS_RAFT_ADDR -u KVS_JOIN -u KVS_NODE_ID -u KVS_HTTP_GRPC_PASSWORD \
     KVS_RESP_PASSWORD="${KVS_VERIFY_PASSWORD:-}" \
     nohup "$bin" serve "$@" >>"$scratch/node$i.log" 2>&1 </dev/null &
   echo $! >"$scratch/$i.pid"

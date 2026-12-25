@@ -1,6 +1,6 @@
-// Package resp implements the RESP2 wire protocol spoken by Redis and Valkey clients.
+// Package resp implements the RESP2 and RESP3 wire protocols spoken by Redis and Valkey clients.
 //
-// It exists for the server in this module to speak that protocol, not as a RESP library for
+// It exists for the server in this module to speak those protocols, not as a RESP library for
 // other programs, and is outside the v1 compatibility promise: see
 // website/content/docs/compatibility.md. The protocol kvs answers on the wire is promised; this Go
 // package is not.

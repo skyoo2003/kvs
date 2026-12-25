@@ -20,6 +20,11 @@ const errNotUTF8 = "stored value is not valid UTF-8: read it over the Redis API"
 // httpMaxBody caps a PUT body, which is held in memory whole.
 const httpMaxBody = 64 << 20
 
+const (
+	healthzPath = "/healthz"
+	readyzPath  = "/readyz"
+)
+
 type httpHandler struct {
 	store *kvs.Store
 }
@@ -45,8 +50,8 @@ func NewHTTPHandler(store *kvs.Store) http.Handler {
 
 	handler := &httpHandler{store: store}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", handler.handleHealth)
-	mux.HandleFunc("/readyz", handler.handleReady)
+	mux.HandleFunc(healthzPath, handler.handleHealth)
+	mux.HandleFunc(readyzPath, handler.handleReady)
 	mux.HandleFunc("/v1/keys/", handler.handleKey)
 
 	return mux
@@ -61,8 +66,8 @@ func (h *httpHandler) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// handleReady reports whether a write sent to this node now would be taken, here or by the leader it would
-// name. It finds out with a write that changes nothing, which leaves no trace in the log.
+// handleReady reports whether this node answers reads and a write sent to it now would be taken, here or by
+// the leader it would name. It finds out with a write that changes nothing, which leaves no trace in the log.
 func (h *httpHandler) handleReady(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -73,6 +78,11 @@ func (h *httpHandler) handleReady(w http.ResponseWriter, r *http.Request) {
 	var notLeader *kvs.NotLeaderError
 	if err != nil && (!errors.As(err, &notLeader) || notLeader.Leader == "") {
 		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	// After the write, which is what lets a new leader catch up.
+	if h.store.Loading() {
+		writeJSONError(w, http.StatusServiceUnavailable, kvs.ErrLoading.Error())
 		return
 	}
 
@@ -108,6 +118,10 @@ func (h *httpHandler) handleGet(w http.ResponseWriter, key string) {
 	if err != nil {
 		if errors.Is(err, kvs.ErrKeyNotFound) {
 			writeJSONError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		if errors.Is(err, kvs.ErrLoading) {
+			writeJSONError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
 

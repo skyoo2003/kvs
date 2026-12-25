@@ -21,12 +21,14 @@ type kvStoreServer struct {
 	store *kvs.Store
 }
 
-func NewGRPCServer(store *kvs.Store) *grpc.Server {
+// NewGRPCServer creates a server backed by store, or by a fresh store when store is nil. An
+// empty password leaves the server open.
+func NewGRPCServer(store *kvs.Store, password string) *grpc.Server {
 	if store == nil {
 		store = kvs.NewStore()
 	}
 
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(requireGRPCPassword(password)...)
 	kvsv1.RegisterKVStoreServer(grpcServer, &kvStoreServer{store: store})
 
 	healthServer := grpchealth.NewServer()
@@ -46,6 +48,9 @@ func (s *kvStoreServer) Get(_ context.Context, req *kvsv1.GetRequest) (*kvsv1.Ge
 	if err != nil {
 		if errors.Is(err, kvs.ErrKeyNotFound) {
 			return nil, status.Error(codes.NotFound, err.Error())
+		}
+		if errors.Is(err, kvs.ErrLoading) {
+			return nil, status.Error(codes.Unavailable, err.Error())
 		}
 
 		return nil, status.Error(codes.Internal, "failed to read key")
