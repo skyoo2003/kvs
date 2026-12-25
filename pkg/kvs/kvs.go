@@ -151,7 +151,7 @@ func Open(dir string, codec Codec) (*Store, error) {
 }
 
 // load replays the log into the store and then rewrites it from what survived, which drops
-// overwritten keys, deleted keys, expired keys, and any half-written tail in one pass.
+// overwritten keys, deleted keys, expired keys, and any half-written batch in one pass.
 func (s *Store) load(lg *appendLog) error {
 	s.mu.Lock()
 	err := s.writeLocked(func(tx *Tx) error {

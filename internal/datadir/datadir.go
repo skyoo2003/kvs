@@ -19,11 +19,12 @@ import (
 // them, changes its own format under us. A build reads its own version and those back to
 // oldestReadable, and nothing newer: there is no conversion code, which is why the check has to
 // be loud.
-const Version = 3
+const Version = 4
 
 // oldestReadable is the oldest version this build still reads as it lies. Format 2 is format 1
 // with revisions added, and a record without one is read as revision 1. Format 3 is format 2 with
-// records that change a collection rather than replace it. So an older directory needs nothing
+// records that change a collection rather than replace it. Format 4 puts the records into batches with a
+// checksum, and a log without them is told by its first byte. So an older directory needs nothing
 // converted. It is restamped all the same, so that the older build it came from
 // refuses it rather than meeting records it cannot read.
 const oldestReadable = 1

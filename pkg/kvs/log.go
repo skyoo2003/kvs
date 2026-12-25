@@ -2,9 +2,11 @@ package kvs
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"iter"
 	"log"
@@ -127,7 +129,7 @@ type record struct {
 }
 
 // frame is one transaction's worth of encoded records. Keeping a transaction's records
-// together is what lets a replica apply a MULTI the way the leader ran it: all of it or none.
+// together is what lets a replica, or a restart, apply a MULTI the way it was run: all of it or none.
 type frame [][]byte
 
 // encodeRecord renders one record as the line the log stores and the wire carries. The log and
@@ -231,15 +233,105 @@ func openLog(dir string) (*appendLog, error) {
 	return lg, nil
 }
 
-// replay feeds every record to apply, in the order they were written.
+// replay feeds every record to apply, in the order they were written. It fails on a log that lost
+// something it may have acknowledged, and drops what a crash cut short.
+func (l *appendLog) replay(apply func(rec *record) error) error {
+	info, err := l.file.Stat()
+	if err != nil {
+		return fmt.Errorf("measure log: %w", err)
+	}
+
+	reader := bufio.NewReader(l.file)
+	switch first, err := reader.Peek(1); {
+	case errors.Is(err, io.EOF):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read log: %w", err)
+	case first[0] == '{':
+		return l.replayUnbatched(reader, info.Size(), apply)
+	}
+
+	return l.replayBatches(reader, info.Size(), apply)
+}
+
+func (l *appendLog) replayBatches(reader *bufio.Reader, size int64, apply func(rec *record) error) error {
+	sealed := false
+	for at := int64(0); at < size; {
+		length, sum, ok, err := peekBatchHeader(reader)
+		if err != nil {
+			return fmt.Errorf("read log: %w", err)
+		}
+		if !ok {
+			// Where the batch ends is lost with its header, so any later one has to be looked for.
+			follows, err := batchFollows(reader)
+			if err != nil {
+				return fmt.Errorf("read log: %w", err)
+			}
+
+			return l.damaged(at, size, sealed, follows)
+		}
+
+		_, _ = reader.Discard(batchHeaderSize) // Peek has just seen it.
+		left := size - at - int64(batchHeaderSize)
+		if length > uint64(left) { //nolint:gosec // A whole header was read, so left is not negative.
+			return l.damaged(at, size, sealed, false)
+		}
+		records := make([]byte, length)
+		if _, err := io.ReadFull(reader, records); err != nil {
+			return fmt.Errorf("read log: %w", err)
+		}
+		if crc32.Checksum(records, castagnoli) != sum {
+			return l.damaged(at, size, sealed, length < uint64(left)) //nolint:gosec // As above.
+		}
+
+		for line := range bytes.Lines(records) {
+			rec, err := decodeRecord(line)
+			if err != nil {
+				return err
+			}
+			if err := apply(&rec); err != nil {
+				return err
+			}
+		}
+		sealed = sealed || length == 0
+		at += int64(batchHeaderSize + len(records))
+	}
+
+	if !sealed {
+		return l.damaged(size, size, false, false)
+	}
+
+	return nil
+}
+
+// damaged decides what becomes of a log that stops making sense at the given offset. follows says whether
+// another batch was written after that.
+func (l *appendLog) damaged(at, size int64, sealed, follows bool) error {
+	const refusal = "%s is damaged %d bytes in, and holds acknowledged writes from there on, so kvs does not " +
+		"start without them: restore the data directory from a backup"
+
+	switch {
+	case !sealed:
+		return fmt.Errorf(refusal, l.path, at)
+	case follows:
+		return fmt.Errorf(refusal+", or keep a copy of the file and cut it to %d bytes to go on with "+
+			"only what was written before", l.path, at, at)
+	}
+
+	log.Printf("kvs: %s ends in a write that a crash cut short, dropping its %d bytes", l.path, size-at)
+
+	return nil
+}
+
+// replayUnbatched reads a log from before format 4, which is records and nothing else.
 //
-// A log whose last record was cut short stops there. That is what a crash part-way through an
+// It stops at the first record it cannot read. That is what a crash part-way through an
 // append leaves behind, and the records before it are still sound, so the reader keeps them and
 // says how much it dropped. Damage in the middle looks the same from here, and there the dropped part
 // holds acknowledged writes, so the whole file is kept under another name before the startup rewrite
 // replaces it.
-func (l *appendLog) replay(apply func(rec *record) error) error {
-	decoder := json.NewDecoder(l.file)
+func (l *appendLog) replayUnbatched(reader io.Reader, size int64, apply func(rec *record) error) error {
+	decoder := json.NewDecoder(reader)
 
 	for {
 		var rec record
@@ -248,10 +340,6 @@ func (l *appendLog) replay(apply func(rec *record) error) error {
 			return nil
 		}
 		if err != nil {
-			size := decoder.InputOffset()
-			if info, statErr := l.file.Stat(); statErr == nil {
-				size = info.Size()
-			}
 			kept, keepErr := l.keepDamaged()
 			if keepErr != nil {
 				return fmt.Errorf("%s is unreadable %d bytes in, and keeping a copy of it failed: %w",
@@ -305,7 +393,8 @@ func copyFile(from, to string) error {
 }
 
 // enqueue adds the records of the write at rev. The caller holds the store's lock, and the write is
-// not on disk until wait says so.
+// not on disk until wait says so. They go in together, and what is buffered is flushed together, so no
+// transaction is ever split between two batches.
 func (l *appendLog) enqueue(rev int64, lines frame) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -363,7 +452,7 @@ func (l *appendLog) flushLocked() {
 		l.failLocked(err)
 	} else {
 		l.synced.Store(upTo)
-		l.size += int64(len(batch))
+		l.size += int64(batchHeaderSize + len(batch))
 	}
 	l.idle.Broadcast()
 }
@@ -444,9 +533,14 @@ func (l *appendLog) rewrite(records iter.Seq2[[]byte, error]) error {
 // writeRecords fills and flushes the new file, up to a point close enough to the present for switchTo
 // to be quick.
 func (l *appendLog) writeRecords(next *os.File, records iter.Seq2[[]byte, error]) error {
-	const closeEnough = 1 << 20
+	const (
+		closeEnough = 1 << 20
+		batchSize   = 1 << 20
+	)
 
+	// The writer keeps its first error for Flush to return.
 	writer := bufio.NewWriter(next)
+	var batch []byte
 	for line, err := range records {
 		if err != nil {
 			return err
@@ -454,14 +548,22 @@ func (l *appendLog) writeRecords(next *os.File, records iter.Seq2[[]byte, error]
 		if l.isClosing() {
 			return errClosing
 		}
-		// The writer keeps its first error for Flush to return.
-		_, _ = writer.Write(line)
-		_ = writer.WriteByte('\n')
+		batch = append(append(batch, line...), '\n')
+		if len(batch) >= batchSize {
+			_ = writeBatch(writer, batch)
+			batch = batch[:0]
+		}
+	}
+	// An empty batch is the seal, and it is too early for that.
+	if len(batch) > 0 {
+		_ = writeBatch(writer, batch)
 	}
 
 	for {
 		tail := l.takeTail()
-		_, _ = writer.Write(tail)
+		if len(tail) > 0 {
+			_ = writeBatch(writer, tail)
+		}
 		if len(tail) < closeEnough {
 			break
 		}
@@ -512,7 +614,11 @@ func (l *appendLog) switchTo(next *os.File) error {
 	l.tail, l.buffered, l.copying, l.flushing = nil, nil, false, true
 	l.mu.Unlock()
 
-	err := appendAndSync(next, tail)
+	last := [][]byte{nil} // the seal
+	if len(tail) > 0 {
+		last = [][]byte{tail, nil}
+	}
+	err := appendAndSync(next, last...)
 	renamed, size := false, int64(0)
 	if err == nil {
 		renamed, size, err = l.replaceFile(next)
@@ -597,9 +703,11 @@ func (l *appendLog) close() error {
 	return flushErr
 }
 
-func appendAndSync(file logFile, batch []byte) error {
-	if _, err := file.Write(batch); err != nil {
-		return fmt.Errorf("write log: %w", err)
+func appendAndSync(file logFile, batches ...[]byte) error {
+	for _, batch := range batches {
+		if err := writeBatch(file, batch); err != nil {
+			return fmt.Errorf("write log: %w", err)
+		}
 	}
 	if err := file.Sync(); err != nil {
 		return fmt.Errorf("flush log: %w", err)
