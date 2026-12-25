@@ -662,8 +662,8 @@ func (l *appendLog) replaceFile(next *os.File) (lost bool, size int64, err error
 	if renameErr == nil {
 		// The rename itself has to reach the disk, or a crash can leave the directory naming
 		// neither the old file nor the new one.
-		if err = datadir.SyncDir(filepath.Dir(l.path)); err != nil {
-			return true, 0, err
+		if syncErr := datadir.SyncDir(filepath.Dir(l.path)); syncErr != nil {
+			return true, 0, syncErr
 		}
 	}
 
