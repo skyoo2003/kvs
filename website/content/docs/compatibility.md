@@ -112,6 +112,10 @@ nothing of the kind: anyone who can open a connection to either can read, change
 everything in the keyspace, and no listener encrypts anything, so a RESP password crosses the
 wire in the clear.
 
+A node in a cluster has a fourth port, `--raft-addr`, for the other nodes. It has no password and no
+encryption either, and `resp_password` does not protect it. Anyone who reaches it can change everything
+in the cluster, so only the nodes should.
+
 The defaults reflect that unevenly, and it is worth knowing which is which:
 
 | Listener | Default | Reachable from | Can require a password |
