@@ -59,7 +59,7 @@ must not start to without another guard here. The `enqueue-timeout` mutant shows
 
 ## What is covered
 
-Sync commit: `903d9ad8b1bc1c8dbdca1508a9e8306b8d95fd2e`
+Sync commit: `39aa65bca322ce0c1512959cefc7ef38d2967455`
 
 `check.sh` reads that line and this table, and compares each declaration with the working tree.
 Keep their format.
