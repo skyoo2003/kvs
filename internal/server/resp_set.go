@@ -318,17 +318,15 @@ func respPickMembers(members []string, count int) []string {
 	return picked
 }
 
-// respParseOptionalCount reads the optional non-negative count that SPOP takes.
+// respParseOptionalCount reads the optional non-negative count that SPOP and ZPOPMIN take.
 func respParseOptionalCount(args [][]byte) (count int, present bool, err error) {
 	if len(args) != 3 {
 		return 1, false, nil
 	}
 
+	// Redis gives a count that is not a number the same answer as a negative one.
 	parsed, convErr := strconv.Atoi(string(args[2]))
-	if convErr != nil {
-		return 0, true, errRESPNotInteger
-	}
-	if parsed < 0 {
+	if convErr != nil || parsed < 0 {
 		return 0, true, errRESPRange
 	}
 

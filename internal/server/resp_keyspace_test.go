@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +130,55 @@ func TestRESPExpiryCommands(t *testing.T) {
 	// An unusable expiry names the command the client sent, not the parser it shares.
 	client.do("-ERR invalid expire time in 'getex' command"+respCRLF, "GETEX", "g", "EX", "0")
 	client.do(":60"+respCRLF, "TTL", "g")
+}
+
+func TestRESPExpireConditions(t *testing.T) {
+	client := newRESPClient(t, kvs.NewStore())
+
+	nxError, gtltError := "-"+errRESPExpireNX.Error(), "-"+errRESPExpireGTLT.Error()
+	for _, test := range []struct {
+		command string
+		want    string
+		// The seconds left on a key that had 100, and on one that had no expiry. -2 is a deleted key.
+		wantBrief, forever, wantForever string
+	}{
+		{"EXPIRE KEY 50 NX", ":0", "100", ":1", "50"},
+		{"EXPIRE KEY 50 xx", ":1", "50", ":0", "-1"},
+		{"EXPIRE KEY 50 GT", ":0", "100", ":0", "-1"},
+		{"EXPIRE KEY 200 GT", ":1", "200", ":0", "-1"},
+		{"EXPIRE KEY 50 LT", ":1", "50", ":1", "50"},
+		{"EXPIRE KEY 200 LT", ":0", "100", ":1", "200"},
+		{"PEXPIRE KEY 200000 XX GT", ":1", "200", ":0", "-1"},
+		{"PEXPIRE KEY 50000 XX LT", ":1", "50", ":0", "-1"},
+		{"EXPIREAT KEY 1 GT", ":0", "100", ":0", "-1"},
+		{"EXPIREAT KEY 1 LT", ":1", "-2", ":1", "-2"},
+		{"PEXPIREAT KEY 1 NX", ":0", "100", ":1", "-2"},
+		{"EXPIRE KEY 50 NX XX", nxError, "100", nxError, "-1"},
+		{"EXPIRE KEY 50 NX GT LT", nxError, "100", nxError, "-1"},
+		{"EXPIRE KEY x GT LT", gtltError, "100", gtltError, "-1"},
+		{"EXPIRE KEY x foo", "-ERR Unsupported option foo", "100", "-ERR Unsupported option foo", "-1"},
+		{"EXPIRE KEY x NX", "-" + respErrNotInteger, "100", "-" + respErrNotInteger, "-1"},
+	} {
+		t.Run(test.command, func(t *testing.T) {
+			client.do("+OK"+respCRLF, "SET", "brief", "v", "EX", "100")
+			client.do("+OK"+respCRLF, "SET", "forever", "v")
+			for _, on := range []struct{ key, want, ttl string }{
+				{"brief", test.want, test.wantBrief}, {"forever", test.forever, test.wantForever},
+			} {
+				client.do(on.want+respCRLF,
+					strings.Fields(strings.Replace(test.command, "KEY", on.key, 1))...)
+				client.do(":"+on.ttl+respCRLF, "TTL", on.key)
+			}
+		})
+	}
+
+	client.do(":0"+respCRLF, "EXPIRE", "missing", "50", "NX")
+
+	// The same instant is neither later nor earlier.
+	at := strconv.FormatInt(time.Now().Add(time.Hour).UnixMilli(), 10)
+	client.do("+OK"+respCRLF, "SET", "k", "v", "PXAT", at)
+	client.do(":0"+respCRLF, "PEXPIREAT", "k", at, "GT")
+	client.do(":0"+respCRLF, "PEXPIREAT", "k", at, "LT")
 }
 
 func TestRESPKeyspaceCommands(t *testing.T) {

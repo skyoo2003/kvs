@@ -53,11 +53,13 @@ const (
 	respCmdType      = "TYPE"
 
 	respCmdHKeys            = "HKEYS"
+	respCmdHMSet            = "HMSET"
 	respCmdHVals            = "HVALS"
 	respCmdIncr             = "INCR"
 	respCmdLPop             = "LPOP"
 	respCmdSInter           = "SINTER"
 	respCmdSUnion           = "SUNION"
+	respCmdZRangeByScore    = "ZRANGEBYSCORE"
 	respCmdZRevRange        = "ZREVRANGE"
 	respCmdZRevRangeByScore = "ZREVRANGEBYSCORE"
 	respCmdZRevRank         = "ZREVRANK"
@@ -182,14 +184,14 @@ func respKeyspaceCommands() map[string]respCommand {
 		"DBSIZE":         {run: (*respConn).cmdDBSize, minArgs: 1, maxArgs: 1},
 		"DEL":            {run: (*respConn).cmdDel, minArgs: 2, maxArgs: -1},
 		respCmdExists:    {run: (*respConn).cmdExists, minArgs: 2, maxArgs: -1},
-		respCmdExpire:    {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: 3},
-		respCmdExpireAt:  {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: 3},
+		respCmdExpire:    {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: -1},
+		respCmdExpireAt:  {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: -1},
 		"FLUSHALL":       {run: (*respConn).cmdFlush, minArgs: 1, maxArgs: -1},
 		"FLUSHDB":        {run: (*respConn).cmdFlush, minArgs: 1, maxArgs: -1},
 		"KEYS":           {run: (*respConn).cmdKeys, minArgs: 2, maxArgs: 2},
 		respCmdPersist:   {run: (*respConn).cmdPersist, minArgs: 2, maxArgs: 2},
-		respCmdPExpire:   {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: 3},
-		respCmdPExpireAt: {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: 3},
+		respCmdPExpire:   {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: -1},
+		respCmdPExpireAt: {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: -1},
 		respCmdPTTL:      {run: (*respConn).cmdTTL, minArgs: 2, maxArgs: 2},
 		"RANDOMKEY":      {run: (*respConn).cmdRandomKey, minArgs: 1, maxArgs: 1},
 		"RENAME":         {run: (*respConn).cmdRename, minArgs: 3, maxArgs: 3},
@@ -213,6 +215,7 @@ func respHashCommands() map[string]respCommand {
 		respCmdHKeys:   {run: (*respConn).cmdHGetAll, minArgs: 2, maxArgs: 2},
 		"HLEN":         {run: (*respConn).cmdHLen, minArgs: 2, maxArgs: 2},
 		"HMGET":        {run: (*respConn).cmdHMGet, minArgs: 3, maxArgs: -1},
+		respCmdHMSet:   {run: (*respConn).cmdHSet, minArgs: 4, maxArgs: -1},
 		"HSCAN":        {run: (*respConn).cmdHScan, minArgs: 3, maxArgs: -1},
 		"HSET":         {run: (*respConn).cmdHSet, minArgs: 4, maxArgs: -1},
 		"HSETNX":       {run: (*respConn).cmdHSetNX, minArgs: 4, maxArgs: 4},
@@ -263,12 +266,14 @@ func respZSetCommands() map[string]respCommand {
 		"ZCOUNT":                {run: (*respConn).cmdZCount, minArgs: 4, maxArgs: 4},
 		"ZINCRBY":               {run: (*respConn).cmdZIncrBy, minArgs: 4, maxArgs: 4},
 		"ZMSCORE":               {run: (*respConn).cmdZScore, minArgs: 3, maxArgs: -1},
-		"ZRANGE":                {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: 5},
-		"ZRANGEBYSCORE":         {run: (*respConn).cmdZRangeByScore, minArgs: 4, maxArgs: 5},
+		"ZPOPMIN":               {run: (*respConn).cmdZPopMin, minArgs: 2, maxArgs: -1},
+		"ZRANGE":                {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: -1},
+		respCmdZRangeByScore:    {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: -1},
 		"ZRANK":                 {run: (*respConn).cmdZRank, minArgs: 3, maxArgs: 3},
 		"ZREM":                  {run: (*respConn).cmdZRem, minArgs: 3, maxArgs: -1},
-		respCmdZRevRange:        {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: 5},
-		respCmdZRevRangeByScore: {run: (*respConn).cmdZRangeByScore, minArgs: 4, maxArgs: 5},
+		"ZREMRANGEBYSCORE":      {run: (*respConn).cmdZRemRangeByScore, minArgs: 4, maxArgs: 4},
+		respCmdZRevRange:        {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: -1},
+		respCmdZRevRangeByScore: {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: -1},
 		respCmdZRevRank:         {run: (*respConn).cmdZRank, minArgs: 3, maxArgs: 3},
 		"ZSCAN":                 {run: (*respConn).cmdZScan, minArgs: 3, maxArgs: -1},
 		respCmdZScore:           {run: (*respConn).cmdZScore, minArgs: 3, maxArgs: 3},

@@ -93,10 +93,12 @@ docker run -p 6379:6379 -e KVS_RESP_ADDR=:6379 -e KVS_RESP_PASSWORD=s3cret \
 `COPY` `DBSIZE` `DEL` `EXISTS` `EXPIRE` `EXPIREAT` `FLUSHALL` `FLUSHDB` `KEYS` `PERSIST`
 `PEXPIRE` `PEXPIREAT` `PTTL` `RANDOMKEY` `RENAME` `RENAMENX` `SCAN` `TTL` `TYPE` `UNLINK`
 
+`EXPIRE`, `PEXPIRE`, `EXPIREAT`, and `PEXPIREAT` accept `NX`, `XX`, `GT`, and `LT`.
+
 ### Hashes
 
-`HDEL` `HEXISTS` `HGET` `HGETALL` `HINCRBY` `HINCRBYFLOAT` `HKEYS` `HLEN` `HMGET` `HSCAN`
-`HSET` `HSETNX` `HVALS`
+`HDEL` `HEXISTS` `HGET` `HGETALL` `HINCRBY` `HINCRBYFLOAT` `HKEYS` `HLEN` `HMGET` `HMSET`
+`HSCAN` `HSET` `HSETNX` `HVALS`
 
 ### Lists
 
@@ -110,10 +112,11 @@ docker run -p 6379:6379 -e KVS_RESP_ADDR=:6379 -e KVS_RESP_PASSWORD=s3cret \
 
 ### Sorted sets
 
-`ZADD` `ZCARD` `ZCOUNT` `ZINCRBY` `ZMSCORE` `ZRANGE` `ZRANGEBYSCORE` `ZRANK` `ZREM`
-`ZREVRANGE` `ZREVRANGEBYSCORE` `ZREVRANK` `ZSCAN` `ZSCORE`
+`ZADD` `ZCARD` `ZCOUNT` `ZINCRBY` `ZMSCORE` `ZPOPMIN` `ZRANGE` `ZRANGEBYSCORE` `ZRANK` `ZREM`
+`ZREMRANGEBYSCORE` `ZREVRANGE` `ZREVRANGEBYSCORE` `ZREVRANK` `ZSCAN` `ZSCORE`
 
-`ZADD` accepts `NX`, `XX`, `CH`, `GT`, and `LT`.
+`ZADD` accepts `NX`, `XX`, `CH`, `GT`, and `LT`. `ZRANGE` accepts `BYSCORE`, `REV`, `LIMIT`, and
+`WITHSCORES`, and `ZRANGEBYSCORE` and `ZREVRANGEBYSCORE` accept `LIMIT` and `WITHSCORES`.
 
 ### Transactions
 
@@ -297,8 +300,6 @@ is written as part of each write and compacted at startup and as it grows.
 `SCRIPT KILL` and the `_RO` script variants are absent too, as is the `cmsgpack` library inside
 a script.
 
-`ZADD` with `INCR` and the `NX`, `XX`, `GT`, and `LT` options on `EXPIRE` are also absent, as is
-`LIMIT` on `ZRANGEBYSCORE` and `ZREVRANGEBYSCORE`. `ZRANGE` takes positions only, so its
-`BYSCORE`, `BYLEX`, and `REV` forms are absent too; `ZRANGEBYSCORE` and `ZREVRANGE` cover them.
+`ZADD` with `INCR` and `ZRANGE` with `BYLEX` are also absent.
 Anything unimplemented answers with an error, so a client discovers it rather than getting a
 wrong result.
