@@ -2,4 +2,4 @@ kind: Added
 body: '`INFO` lists the members of a cluster with the ids that `KVS.LEAVE` takes, how far the node has come, and when a follower last heard from a leader. On a single node it says whether the log still takes writes.'
 time: 2026-12-26T01:00:00.000000+09:00
 custom:
-  Issue: "0"
+  Issue: "338"
