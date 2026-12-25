@@ -53,6 +53,7 @@ git tag v1.2.3 && git push origin v1.2.3
 | `make all` passes | Nothing downstream runs the tests |
 | `go test ./pkg/kvs -run TestPublicAPISurface` passes | An unintended change to the exported Go surface is a broken promise — see [Compatibility](../compatibility/) |
 | `goreleaser check build/package/goreleaser.yaml` passes | Catches deprecated configuration before a floating GoReleaser version turns it into a failed release |
+| `toolchain` in `go.mod` names the latest patch of Go | The binaries are built with exactly that version, so its standard library fixes are the ones users get |
 | The tap still holds its formula | Deleting it before the cask exists leaves `brew install skyoo2003/tap/kvs` with nothing to resolve. The swap belongs after the release job, not before the tag — see below |
 
 A local rehearsal that does everything except publish:
