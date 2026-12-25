@@ -215,7 +215,8 @@ another. Point publishers and subscribers at the same node.
 `MOVED 0 <leader>` — Redis Cluster's wording, with slot `0` always, because kvs does not shard —
 so a client that already follows redirections needs no changes. During an election nobody is the
 leader yet and the reply is `CLUSTERDOWN` instead. Reads are answered by any node and may be
-behind the leader.
+behind the leader. [Durability and Clustering](../clustering/) says how to read a value that is certainly
+current.
 
 **`INFO` says which node you reached.** In a cluster the leader reports `role:master` and counts
 the others as `connected_slaves`; a follower reports `role:slave` and names the leader in
@@ -241,6 +242,10 @@ every other client for the life of the process. Redis instead lets a script run 
 offers `SCRIPT KILL`, which works only because it can still serve a second connection while
 the first sits in the interpreter. A stopped script keeps whatever it had already written, the
 way Redis keeps the writes a script made before it failed.
+
+The limit holds inside a pattern match too. One string that `string.rep` or `string.gsub` builds may be
+up to 512 MiB, but the memory of a whole script has no limit, so a script can still use up what the
+machine has. Only give `EVAL` to clients you trust with that.
 
 **A script cannot reach outside the process.** Only the base, `table`, `string`, `math`, and
 `cjson` libraries are open, and `dofile`, `loadfile`, `print`, and `require` are removed along

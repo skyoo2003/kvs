@@ -36,14 +36,20 @@ does not wait.
 what reached the disk, so it refuses every write until it is restarted. It logs the error and keeps
 answering reads of what is known to be on disk.
 
-**A crash loses the record that was in flight and nothing before it.** A log whose last record
-was cut short stops being read there, kvs says how many bytes it dropped, and startup rewrites
-the file without them.
+**A crash loses the write that was in flight and nothing before it.** That write had not been
+acknowledged. It is dropped whole, so a transaction, a script or an `MSET` comes back complete or not at
+all, and kvs logs how many bytes it dropped.
 
-**A damaged log is kept.** kvs also stops reading at a record that a failing disk has damaged, and the
-records after it may have been acknowledged. So before it rewrites a log it could not read to the end,
-it keeps the original in the same directory as `kvs.log.damaged-<time>` and logs that name. Delete the
-file once you have what you need from it.
+**A damaged log stops kvs from starting.** Every flush carries a checksum, so kvs can tell a write that a
+crash cut short from damage to writes it had acknowledged. Damage to the very last flush is the exception,
+because it looks like a crash. For any other damage kvs says where the log is damaged and does not start,
+and it leaves the file as it is. Restore the directory from a backup. If you have none, the error also
+says at which size to cut the file to go on with only what was written before the damage. Damage to what
+the last rewrite left cannot be cut away.
+
+**A damaged log from before v1.3.0 is kept.** Those logs have no checksums, so kvs reads one up to the
+first record it cannot read, as it always did. It then keeps the original in the same directory as
+`kvs.log.damaged-<time>` and logs that name. Delete the file once you have what you need from it.
 
 **The log is compacted at startup and while running.** kvs rewrites it from the live keyspace every
 time it starts, and again whenever the log reaches 64 MiB and twice the size the last rewrite left it
@@ -170,7 +176,26 @@ how two nodes end up disagreeing. Expect longer over a real network.
 
 **Reads may be behind.** Any node answers reads, from its own copy, without asking the leader.
 A follower that is catching up — or one cut off from the majority entirely — will happily serve
-a value the leader has already replaced. If you need the current value, read from the leader.
+a value the leader has already replaced.
+
+Reading from the leader is nearly always current, but not always. A leader that was cut off or paused
+does not know at once that another node took over, and until it does it answers with old values too. For
+a value that is certainly current, read it in a transaction that also writes, on the leader:
+
+```
+MULTI
+SET read-marker 1
+GET greeting
+EXEC
+```
+
+`EXEC` only answers once a majority has agreed to the write, which it does not for a node that is no
+longer the leader. This costs a write, so keep it for the reads that need it.
+
+**The port between the nodes is open to anyone who reaches it.** `--raft-addr` has no password and no
+encryption, and `resp_password` does not cover it. Whoever can connect to it can take part in the cluster,
+which means changing or deleting everything in it. Let only the nodes themselves reach that port, with a
+firewall or a private network.
 
 **Only the leader takes writes,** and each protocol says so its own way:
 
@@ -259,8 +284,8 @@ restamps them with its own, so upgrading happens in place; a newer format is ref
 downgrading does not, and means moving the directory aside and loading the data again. To be able to
 go back, stop kvs and copy the directory before you upgrade. In a cluster, stop every node before you
 copy any, and put all the copies back together. Whatever is written after the upgrade is not in them. Format 2
-added revisions, and format 3 logs a change to a list, hash, set or sorted set instead of the whole of
-it. A build that writes format 3 reads all three. During a rolling upgrade an older node cannot install a
+added revisions, format 3 logs a change to a list, hash, set or sorted set instead of the whole of
+it, and format 4 adds checksums. A build that writes format 4 reads all four. During a rolling upgrade an older node cannot install a
 snapshot from an upgraded one, so replace the nodes one after another rather than leaving a
 cluster mixed. Until they are all replaced, an older node also shows placeholder characters for keys and
 values that are not valid UTF-8, and misses writes to a sorted set with an infinite score. It has them

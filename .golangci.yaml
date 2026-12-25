@@ -72,6 +72,9 @@ linters:
           disabled: true
   exclusions:
     generated: lax
+    paths:
+      # A copy of an upstream file, kept as close to it as possible.
+      - internal/luapattern/pm\.go
 formatters:
   enable:
     - gofmt

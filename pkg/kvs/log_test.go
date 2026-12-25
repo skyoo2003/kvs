@@ -228,32 +228,28 @@ func TestStoreToleratesTruncatedTail(t *testing.T) {
 	}
 }
 
-// Damage in the middle drops acknowledged writes, and the startup rewrite must not take the only copy of
-// them along.
-func TestADamagedLogIsKept(t *testing.T) {
+// Before format 4 nothing tells damage in the middle from a crash at the end. The log is read up to there,
+// and the startup rewrite must not take the only copy of the rest along.
+func TestADamagedLogWithoutBatchesIsKept(t *testing.T) {
 	dir := t.TempDir()
-	store := openTestStore(t, dir)
+	var damaged []byte
 	for i := range 100 {
-		if err := store.Put(fmt.Sprintf("key-%03d", i), "value"); err != nil {
-			t.Fatalf("Put() error = %v", err)
+		line, err := encodeRecord(&record{Op: opSet, Key: fmt.Sprintf("key-%03d", i), value: "value"}, StringCodec{})
+		if err != nil {
+			t.Fatalf("encodeRecord() error = %v", err)
+		}
+		damaged = append(append(damaged, line...), '\n')
+	}
+	damaged[bytes.Index(damaged, []byte(`"key-010"`))] = 'x'
+	for name, content := range map[string][]byte{logName: damaged, datadir.FormatName: []byte("3\n")} {
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
+			t.Fatalf("WriteFile() error = %v", err)
 		}
 	}
-	_ = store.Close()
 
-	path := filepath.Join(dir, logName)
-	//nolint:gosec // The path is the test's own temporary directory.
-	damaged, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("ReadFile() error = %v", err)
+	if got := openTestStore(t, dir).tracked(); got != 10 {
+		t.Errorf("%d keys came back, want the 10 before the damage", got)
 	}
-	at := bytes.Index(damaged, []byte(`"key-010"`))
-	damaged[at] = 'x'
-	//nolint:gosec // As above.
-	if err = os.WriteFile(path, damaged, 0o600); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
-
-	openTestStore(t, dir)
 	kept, err := filepath.Glob(filepath.Join(dir, damagedName+"*"))
 	if err != nil || len(kept) != 1 {
 		t.Fatalf("kept files = %v, %v, want one", kept, err)
@@ -326,7 +322,7 @@ func TestOpenRefusesADirectoryFromAnotherFormat(t *testing.T) {
 	}
 
 	format := filepath.Join(dir, datadir.FormatName)
-	if err := os.WriteFile(format, []byte("4\n"), 0o600); err != nil {
+	if err := os.WriteFile(format, []byte("5\n"), 0o600); err != nil {
 		t.Fatalf("write format: %v", err)
 	}
 
@@ -339,7 +335,7 @@ func TestOpenRefusesADirectoryFromAnotherFormat(t *testing.T) {
 		t.Errorf("errors.Is(err, datadir.ErrFormat) = false, err = %v", reopenErr)
 	}
 
-	for _, want := range []string{"format 4", "format 3"} {
+	for _, want := range []string{"format 5", "format 4"} {
 		if !strings.Contains(reopenErr.Error(), want) {
 			t.Errorf("message %q does not carry %q", reopenErr.Error(), want)
 		}
@@ -381,11 +377,16 @@ func openTestStore(t testing.TB, dir string) *Store {
 func logRecords(t *testing.T, dir string) int {
 	t.Helper()
 
-	//nolint:gosec // The path is the test's own temporary directory.
-	data, err := os.ReadFile(filepath.Join(dir, logName))
+	lg, err := openLog(dir)
 	if err != nil {
-		t.Fatalf("ReadFile() error = %v", err)
+		t.Fatalf("openLog() error = %v", err)
+	}
+	defer func() { _ = lg.file.Close() }()
+
+	count := 0
+	if err := lg.replay(func(*record) error { count++; return nil }); err != nil {
+		t.Fatalf("replay() error = %v", err)
 	}
 
-	return bytes.Count(data, []byte("\n"))
+	return count
 }

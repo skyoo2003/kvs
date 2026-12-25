@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The 5 second limit now also stops a script inside `string.find`, `match`, `gmatch` or `gsub`. A short pattern could hold up every write for minutes.'
+time: 2026-12-25T13:06:00.000000+09:00
+custom:
+  Issue: "320"
