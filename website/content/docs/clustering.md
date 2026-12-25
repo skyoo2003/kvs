@@ -40,6 +40,11 @@ answering reads of what is known to be on disk.
 was cut short stops being read there, kvs says how many bytes it dropped, and startup rewrites
 the file without them.
 
+**A damaged log is kept.** kvs also stops reading at a record that a failing disk has damaged, and the
+records after it may have been acknowledged. So before it rewrites a log it could not read to the end,
+it keeps the original in the same directory as `kvs.log.damaged-<time>` and logs that name. Delete the
+file once you have what you need from it.
+
 **The log is compacted at startup and while running.** kvs rewrites it from the live keyspace every
 time it starts, and again whenever the log reaches 64 MiB and twice the size the last rewrite left it
 at. Reads and writes carry on meanwhile. The old log stays in charge until the new one is complete, so
