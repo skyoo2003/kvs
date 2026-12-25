@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'kvs starts with `--data-dir` on Windows. No release so far did: flushing the data directory, and renaming the new log over the open old one, both ended in `Access is denied`.'
+time: 2026-12-26T04:10:00.000000+09:00
+custom:
+  Issue: "341"
