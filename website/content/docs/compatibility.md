@@ -24,7 +24,7 @@ one is an error rather than a value.
 |---|---|---|
 | HTTP | `PUT`, `GET`, `DELETE` on `/v1/keys/{key}`, `/healthz` and `/readyz` — paths, methods, request and response bodies, status codes | [HTTP API](../http-api/) |
 | gRPC | The service defined by the protobuf files under `api/kvsv1`, and the standard gRPC health service | `api/kvsv1` |
-| RESP2 | The commands listed on the Redis API page, with the replies documented there | [Redis API](../redis-api/) |
+| RESP2 and RESP3 | The commands listed on the Redis API page, with the replies documented there | [Redis API](../redis-api/) |
 
 For gRPC the `.proto` file is the contract. The Go identifiers `protoc` generates from it
 follow `protoc`'s own rules, so they are promised only insofar as the proto is.
@@ -71,7 +71,7 @@ across the package boundary, and `SetDelta` with `DeltaCodec` so `internal/serve
 are not for callers importing this package, and may change or disappear in a minor release.
 
 **The RESP codec.** It is private under `internal/resp` because it exists so the server can
-speak RESP2, not as a RESP library for other programs. The protocol kvs answers on the wire is
+speak RESP2 and RESP3, not as a RESP library for other programs. The protocol kvs answers on the wire is
 promised; its codec implementation is not.
 
 **Anything under `internal/`.** The Go toolchain already stops you importing it; this is the

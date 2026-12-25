@@ -1,0 +1,5 @@
+kind: Added
+body: 'RESP3: `HELLO 3` switches a connection to it, so node-redis, valkey-glide and other clients that ask for it by default connect without settings. `CLIENT TRACKING` is not supported, so rueidis still needs `DisableCache: true`.'
+time: 2026-12-26T10:00:00.000000+09:00
+custom:
+  Issue: "0"
