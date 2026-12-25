@@ -240,7 +240,11 @@ gives the same answer:
 | gRPC | `INVALID_ARGUMENT` |
 
 Large writes that arrive together are passed on a few at a time, and other writes wait for them meanwhile.
-A single node does not have this limit.
+On one laptop running all three nodes, small writes waited up to 4 seconds behind one of 8 MiB, and 32
+seconds behind 64. A single node does not have this limit.
+
+The limit does not free a cluster that is already stuck on a far larger write from an older version. Restart
+its leader, and another node takes over.
 
 **Do not leave a cluster on mixed versions.** Each write now records the term its leader worked
 it out in, and a node skips one that was logged in a later term, because another leader may have
