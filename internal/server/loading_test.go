@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -72,6 +73,19 @@ func TestInfoSaysThatANodeIsLoading(t *testing.T) {
 		client.send("INFO")
 		if info := client.readBulk(); strings.Contains(info, "loading:1") != want {
 			t.Errorf("INFO with loading %v = %q", want, info)
+		}
+	}
+}
+
+func TestInfoSaysWhetherTheLogTakesWrites(t *testing.T) {
+	for want, err := range map[string]error{"ok": nil, "err": errors.New("disk full")} {
+		store := kvs.NewStore()
+		store.SetReplicator(func(func(*kvs.Tx) error) (int64, error) { return 0, err })
+		client := newRESPClient(t, store)
+
+		client.send("INFO")
+		if info := client.readBulk(); !strings.Contains(info, "aof_last_write_status:"+want+respCRLF) {
+			t.Errorf("INFO with a log that answers %v = %q", err, info)
 		}
 	}
 }

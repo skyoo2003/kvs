@@ -227,8 +227,21 @@ the others as `connected_slaves`; a follower reports `role:slave` and names the 
 one first. Outside a cluster it is `role:master` with no followers, as before. `HELLO` carries the
 same role.
 
-`master_link_status` is not reported: kvs does not track how far behind a follower is, and a field
-invented to look complete would be worse than its absence.
+In a cluster the same section also has these fields:
+
+| Field | Meaning |
+|---|---|
+| `memberN:id=<node-id>,raft_addr=<address>` | Each member, this node and any that are down included. The id is what `KVS.LEAVE` takes. |
+| `raft_commit_index` | The last entry this node knows to be agreed on. |
+| `raft_applied_index` | The last entry this node has handed to its data. |
+| `master_last_io_seconds_ago` | On a follower, the seconds since it last heard from a leader, or `-1` if it never has. |
+
+To see how far behind a follower is, compare its `raft_applied_index` with the `raft_commit_index` of the
+leader. Its own `raft_commit_index` does not show that, because it stops at what the follower has received.
+`master_link_status` is not reported.
+
+On a single node, `aof_last_write_status` is `err` once the log has failed, which is when the node refuses
+writes until it is restarted, and `ok` otherwise.
 
 **`redis_mode` stays `standalone`, and `cluster_enabled` is `0`,** on a clustered node too. Those
 fields name the *protocol* a client should speak, and kvs speaks the standalone one — Redis

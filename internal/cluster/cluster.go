@@ -668,24 +668,36 @@ func (n *Node) IsLeader() bool {
 	return n.raft.State() == raft.Leader
 }
 
-// Peers is how many nodes other than this one are voting members. It comes from the agreed
-// configuration rather than from live connections, so a member that is currently down still
-// counts: it is expected back, and a count that dropped when a node went quiet would report the
-// cluster as smaller than the majority is calculated against.
-func (n *Node) Peers() int {
+// Member is one voting member of the cluster.
+type Member struct{ ID, RaftAddr string }
+
+// Status is what a node knows of its cluster and of how far it has come.
+type Status struct {
+	// Members are this node and the others. They come from the agreed configuration rather than from live
+	// connections, so one that is currently down is still among them: it is expected back, and the majority
+	// is calculated with it.
+	Members []Member
+	// Commit is the last entry this node knows to be agreed on, which on a follower is never past the end of
+	// its own log. Applied is the last one Raft has handed to the store.
+	Commit, Applied uint64
+	// LastContact is when a follower last heard from a leader, and zero if it never has.
+	LastContact time.Time
+}
+
+func (n *Node) Status() Status {
+	status := Status{
+		Commit: n.raft.CommitIndex(), Applied: n.raft.AppliedIndex(), LastContact: n.raft.LastContact(),
+	}
+
 	future := n.raft.GetConfiguration()
-	if err := future.Error(); err != nil {
-		return 0
+	if future.Error() != nil {
+		return status
 	}
-
-	peers := 0
 	for _, server := range future.Configuration().Servers {
-		if string(server.ID) != n.id {
-			peers++
-		}
+		status.Members = append(status.Members, Member{ID: string(server.ID), RaftAddr: string(server.Address)})
 	}
 
-	return peers
+	return status
 }
 
 // LeaderID is the current leader's node ID, which by convention is the address clients use to
