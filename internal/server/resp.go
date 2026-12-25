@@ -91,7 +91,7 @@ type respCommand struct {
 	maxArgs int
 }
 
-// RESPServer serves Redis and Valkey clients speaking RESP2 against a kvs.Store.
+// RESPServer serves Redis and Valkey clients speaking RESP2 or RESP3 against a kvs.Store.
 type RESPServer struct {
 	store    *kvs.Store
 	password string
@@ -340,6 +340,10 @@ type respConn struct {
 	// it so that every queued command shares one lock hold and lands atomically.
 	tx *kvs.Tx
 
+	// inScript is set while a script runs. Its writer is then one the script reads RESP2 from, and says
+	// nothing about what the connection speaks.
+	inScript bool
+
 	// Transaction state between MULTI and EXEC. Each WATCH adds a handle the store marks
 	// when one of its keys changes. queuedBytes is what the queue costs so far, against
 	// respMaxQueuedBytes.
@@ -521,11 +525,11 @@ func (c *respConn) writePush(push respPush) bool {
 
 	var err error
 	if push.pattern == "" {
-		if err = c.writer.WriteArrayHeader(3); err == nil {
+		if err = c.writer.WritePushHeader(3); err == nil {
 			err = c.writeBulkStrings("message", push.channel, push.payload)
 		}
 	} else {
-		if err = c.writer.WriteArrayHeader(4); err == nil {
+		if err = c.writer.WritePushHeader(4); err == nil {
 			err = c.writeBulkStrings("pmessage", push.pattern, push.channel, push.payload)
 		}
 	}
@@ -604,7 +608,7 @@ func (c *respConn) dispatch(args [][]byte) error {
 	if !c.authed && !respPreAuthCommands[name] {
 		return c.writer.WriteError(respErrNoAuth)
 	}
-	if c.subscribed() && !respSubscribeCommands[name] {
+	if c.pubSubOnly() && !respSubscribeCommands[name] {
 		return c.writer.WriteError(fmt.Sprintf(
 			"ERR Can't execute '%s': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed",
 			strings.ToLower(name),

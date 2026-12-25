@@ -196,7 +196,14 @@ func (c *respConn) cmdHGetAll(args [][]byte) error {
 		return c.writeFailure(err)
 	}
 
-	return c.writer.WriteStrings(items)
+	if name == respCmdHKeys || name == respCmdHVals {
+		return c.writer.WriteStrings(items)
+	}
+	if err := c.writer.WriteMapHeader(len(items) / 2); err != nil {
+		return err
+	}
+
+	return c.writeBulkStrings(items...)
 }
 
 func (c *respConn) cmdHLen(args [][]byte) error {

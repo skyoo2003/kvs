@@ -5,8 +5,8 @@ weight: 4
 
 # Redis and Valkey compatible API
 
-kvs speaks RESP2, the protocol Redis and Valkey clients use, so existing tooling connects
-without a shim: `redis-cli`, `redis-benchmark`, `go-redis`, and any other RESP2 client.
+kvs speaks RESP2 and RESP3, the protocols Redis and Valkey clients use, so existing tooling connects
+without a shim: `redis-cli`, `redis-benchmark`, `go-redis`, `node-redis`, and other clients.
 
 All three protocols share one keyspace. A key written over RESP is readable over the HTTP
 and gRPC APIs and the other way round.
@@ -183,15 +183,9 @@ These are the places kvs answers correctly but not identically to Redis.
 **One keyspace.** `SELECT` accepts only index 0, and `FLUSHDB` and `FLUSHALL` do the same
 thing.
 
-**RESP2 only.** `HELLO 3` answers `NOPROTO`. Some clients ask for RESP3 by default and fall back on
-that answer, others stop with an error. If yours stops, set it to RESP2:
-
-| Client | With its defaults | Setting |
-|---|---|---|
-| go-redis 9, redis-py 8, valkey-py 6, ioredis 6 | connects | none |
-| node-redis 6 | `NOPROTO` | `createClient({ RESP: 2 })` |
-| valkey-glide 2 (Python) | times out | `protocol=ProtocolVersion.RESP2` in the client configuration |
-| rueidis 1 | `NOPROTO` | `AlwaysRESP2: true` and `DisableCache: true` |
+**RESP3 without client-side caching.** `HELLO 3` switches a connection to RESP3, and each command then
+answers with the type Redis gives it. `CLIENT TRACKING` answers an error, so rueidis, which asks for it
+by default, needs `DisableCache: true`.
 
 **Not a store for job queues.** Celery, RQ, and BullMQ use blocking commands, streams, or scripts that
 kvs does not have. Locks and counters work.
@@ -277,6 +271,10 @@ decodes to `cjson.null` rather than to nil, so it neither ends the array it sits
 the key it is under. A value with no JSON spelling, a function or a table holding itself, is an
 error rather than a wrong answer. Bytes that are not valid UTF-8 pass through both unchanged.
 
+A script reads the replies of `redis.call` as RESP2 whatever its client speaks, and there is no
+`redis.setresp`. A script can answer a RESP3 client with `{double=...}`, `{map=...}`, or `{set=...}`, as
+in Redis. A RESP2 client gets an empty array for those tables.
+
 The script cache holds up to **16 MiB**. Past that `EVAL` still runs the script and only skips
 caching it, which costs the client the `EVALSHA` shortcut rather than the command, while
 `SCRIPT LOAD` reports an error because caching is all it was asked to do. `SCRIPT FLUSH`
@@ -285,7 +283,7 @@ releases the budget.
 ## Not implemented
 
 Functions (`FCALL`), keyspace notifications, streams, blocking commands (`BLPOP` and friends),
-ACLs beyond a single password, RESP3 push and attribute types, `MONITOR`, `OBJECT`, bit
+ACLs beyond a single password, client-side caching (`CLIENT TRACKING`), `MONITOR`, `OBJECT`, bit
 operations, `GEO`, and HyperLogLog.
 
 **Redis's replication and cluster commands** are absent — `REPLICAOF`, `SLAVEOF`, `WAIT`, and

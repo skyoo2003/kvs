@@ -4,6 +4,8 @@ import (
 	"maps"
 	"slices"
 	"sync"
+
+	"github.com/skyoo2003/kvs/internal/resp"
 )
 
 // respPush is one pub/sub message on its way to a subscriber. An empty pattern means the
@@ -121,10 +123,15 @@ func (b *respBroker) removeLocked(conn *respConn, name string, byPattern bool) {
 	}
 }
 
-// subscribed reports whether the connection is in subscribe mode, where RESP2 accepts only
-// a small set of commands.
 func (c *respConn) subscribed() bool {
 	return len(c.channels)+len(c.patterns) > 0
+}
+
+// pubSubOnly reports whether the connection takes only the few commands RESP2 allows a subscriber. RESP3
+// allows all of them, because a push cannot be mistaken for a reply. So a subscriber that runs a script
+// speaks RESP3.
+func (c *respConn) pubSubOnly() bool {
+	return c.subscribed() && !c.inScript && c.writer.Protocol() == resp.RESP2
 }
 
 func (c *respConn) subscriptionCount() int64 {
@@ -182,7 +189,7 @@ func (c *respConn) cmdUnsubscribe(args [][]byte) error {
 
 	// Redis still answers once when there was nothing to drop, with a null channel name.
 	if len(names) == 0 {
-		if err := c.writer.WriteArrayHeader(3); err != nil {
+		if err := c.writer.WritePushHeader(3); err != nil {
 			return err
 		}
 		if err := c.writer.WriteBulkString(kind); err != nil {
@@ -208,7 +215,7 @@ func (c *respConn) cmdUnsubscribe(args [][]byte) error {
 }
 
 func (c *respConn) writeSubscriptionReply(kind, name string) error {
-	if err := c.writer.WriteArrayHeader(3); err != nil {
+	if err := c.writer.WritePushHeader(3); err != nil {
 		return err
 	}
 	if err := c.writeBulkStrings(kind, name); err != nil {

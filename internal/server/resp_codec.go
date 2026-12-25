@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/skyoo2003/kvs/internal/bytetext"
+	"github.com/skyoo2003/kvs/internal/resp"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
 
@@ -190,7 +191,7 @@ type respScore float64
 
 func (s respScore) MarshalJSON() ([]byte, error) {
 	if math.IsInf(float64(s), 0) {
-		return []byte(`"` + respFormatFloat(float64(s)) + `"`), nil
+		return []byte(`"` + resp.FormatFloat(float64(s)) + `"`), nil
 	}
 
 	data, err := json.Marshal(float64(s))
