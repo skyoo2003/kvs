@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -161,6 +162,8 @@ func (f *lossyFile) Sync() error {
 	covered := len(f.written)
 	f.mu.Unlock()
 
+	// Where syncing costs nothing, the log would grow by megabytes between two rounds.
+	time.Sleep(time.Millisecond)
 	err := f.logFile.Sync()
 
 	f.mu.Lock()
@@ -200,6 +203,7 @@ func TestAcknowledgedWritesSurvivePowerLoss(t *testing.T) {
 	}
 	file := &lossyFile{logFile: store.lg.file, written: before, synced: len(before)}
 	store.lg.file = file
+	store.lg.floor = math.MaxInt64 // A rewrite would go on in a file that nothing here watches.
 
 	var (
 		mu    sync.Mutex
