@@ -140,6 +140,12 @@ func (e *NotLeaderError) Error() string
 
 func (e *NotLeaderError) Is(target error) bool
 
+var ErrLoading = errors.New("kvs is catching up with its cluster")
+
+func (s *Store) SetLoading(loading bool)
+
+func (s *Store) Loading() bool
+
 func (s *Store) SetReplicator(replicate func(fn func(tx *Tx) error) (int64, error))
 
 func (s *Store) SetCodec(codec Codec)

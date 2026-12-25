@@ -70,6 +70,8 @@ type Store struct {
 	// clustered node points it at consensus, so the HTTP, gRPC, and RESP servers keep calling
 	// Write and never have to know the difference.
 	replicate func(fn func(tx *Tx) error) (int64, error)
+	// loading refuses reads while a clustered node does not hold what its cluster agreed on.
+	loading atomic.Bool
 	// rev is the revision of the last write that changed anything. Like the keyspace, it only
 	// changes under mu held for writing.
 	rev int64
@@ -411,7 +413,13 @@ func (s *Store) markUnlogged(pending []record) {
 //
 // On a store with a log, Read returns once everything fn saw is on disk, so that a caller never acts
 // on a value a crash could still take back. Data that has settled costs no wait.
+//
+// On a clustered node that is still catching up, Read returns ErrLoading without running fn.
 func (s *Store) Read(fn func(tx *ReadTx) error) error {
+	if s.loading.Load() {
+		return ErrLoading
+	}
+
 	seen, lg, err := s.readLocked(fn)
 	if lg != nil {
 		if syncErr := lg.wait(seen); syncErr != nil {

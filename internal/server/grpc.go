@@ -46,6 +46,9 @@ func (s *kvStoreServer) Get(_ context.Context, req *kvsv1.GetRequest) (*kvsv1.Ge
 		if errors.Is(err, kvs.ErrKeyNotFound) {
 			return nil, status.Error(codes.NotFound, err.Error())
 		}
+		if errors.Is(err, kvs.ErrLoading) {
+			return nil, status.Error(codes.Unavailable, err.Error())
+		}
 
 		return nil, status.Error(codes.Internal, "failed to read key")
 	}

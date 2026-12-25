@@ -28,6 +28,19 @@ func (e *NotLeaderError) Is(target error) bool {
 	return target == ErrNotLeader
 }
 
+// ErrLoading is what a read gets from a clustered node that has started and does not yet hold what its
+// cluster agreed on, so that it never reports a key missing that is only not loaded yet.
+var ErrLoading = errors.New("kvs is catching up with its cluster")
+
+// SetLoading makes reads fail with ErrLoading, or lets them through again.
+//
+// Exported for internal/cluster to reach across the package boundary, and outside the v1
+// compatibility promise: see website/content/docs/compatibility.md.
+func (s *Store) SetLoading(loading bool) { s.loading.Store(loading) }
+
+// Loading reports whether reads fail with ErrLoading. It is exported on the same terms as SetLoading.
+func (s *Store) Loading() bool { return s.loading.Load() }
+
 // SetReplicator routes writes through replicate instead of straight into the keyspace, which is
 // how a clustered node makes every write pass consensus first, and reports the revision the write
 // committed at. Passing nil puts it back.
