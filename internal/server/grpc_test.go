@@ -132,7 +132,7 @@ func dialBufconn(t *testing.T, store *kvs.Store) *grpc.ClientConn {
 	t.Helper()
 
 	listener := bufconn.Listen(1024 * 1024)
-	server := NewGRPCServer(store)
+	server := NewGRPCServer(store, "")
 
 	go func() {
 		if err := server.Serve(listener); err != nil {

@@ -102,11 +102,11 @@ func Run(ctx context.Context, cfg Config, store *kvs.Store) error {
 		return err
 	}
 
-	return runListeners(ctx, store, listeners, cfg.RESPPassword, membership(node))
+	return runListeners(ctx, store, listeners, cfg.RESPPassword, cfg.HTTPGRPCPassword, membership(node))
 }
 
 func RunListeners(ctx context.Context, store *kvs.Store, listeners Listeners) error {
-	return runListeners(ctx, store, listeners, "", nil)
+	return runListeners(ctx, store, listeners, "", "", nil)
 }
 
 // startCluster stands this node up as a cluster member, or reports that there is no cluster to
@@ -177,17 +177,18 @@ func membership(node *cluster.Node) clusterNode {
 }
 
 func runListeners(
-	ctx context.Context, store *kvs.Store, listeners Listeners, respPassword string, node clusterNode,
+	ctx context.Context, store *kvs.Store, listeners Listeners,
+	respPassword, httpGRPCPassword string, node clusterNode,
 ) error {
 	if store == nil {
 		store = kvs.NewStore()
 	}
 
 	httpServer := &http.Server{
-		Handler:           NewHTTPHandler(store),
+		Handler:           requireHTTPPassword(NewHTTPHandler(store), httpGRPCPassword),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
-	grpcServer := NewGRPCServer(store)
+	grpcServer := NewGRPCServer(store, httpGRPCPassword)
 	respServer := NewRESPServer(store, respPassword)
 	if node != nil {
 		respServer.SetCluster(node)

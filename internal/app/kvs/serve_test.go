@@ -102,6 +102,9 @@ func TestResolveServeConfigFromEnvironment(t *testing.T) {
 		"KVS_RAFT_ADDR": "10.0.0.7:7901",
 		"KVS_JOIN":      "10.0.0.1:6379",
 		"KVS_NODE_ID":   "10.0.0.7:6379",
+
+		"KVS_RESP_PASSWORD":      "for-redis",
+		"KVS_HTTP_GRPC_PASSWORD": "for-the-others",
 	} {
 		t.Setenv(name, value)
 	}
@@ -116,6 +119,9 @@ func TestResolveServeConfigFromEnvironment(t *testing.T) {
 		"KVS_RAFT_ADDR": {got.RaftAddr, "10.0.0.7:7901"},
 		"KVS_JOIN":      {got.JoinAddr, "10.0.0.1:6379"},
 		"KVS_NODE_ID":   {got.NodeID, "10.0.0.7:6379"},
+
+		"KVS_RESP_PASSWORD":      {got.RESPPassword, "for-redis"},
+		"KVS_HTTP_GRPC_PASSWORD": {got.HTTPGRPCPassword, "for-the-others"},
 	} {
 		if pair[0] != pair[1] {
 			t.Errorf("%s gave %q, want %q", name, pair[0], pair[1])

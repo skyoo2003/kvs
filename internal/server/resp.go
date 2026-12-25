@@ -1,7 +1,6 @@
 package server
 
 import (
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log"
@@ -673,8 +672,6 @@ func (c *respConn) setAuthed(authed bool) {
 	}
 }
 
-// checkPassword compares a client credential in constant time, so that a wrong guess does
-// not leak how much of it was right.
 func (c *respConn) checkPassword(candidate []byte) bool {
-	return subtle.ConstantTimeCompare(candidate, []byte(c.server.password)) == 1
+	return passwordMatches(candidate, c.server.password)
 }
