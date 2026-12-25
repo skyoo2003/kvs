@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,6 +49,9 @@ const (
 	// snapshotsRetained is how many old snapshots to keep. Two is enough to survive one that
 	// turns out to be unreadable.
 	snapshotsRetained = 2
+
+	// catchUpPoll is how often a node that has just started looks whether it may answer reads yet.
+	catchUpPoll = 10 * time.Millisecond
 )
 
 // ErrOutcomeUnknown is what a write gets back when the leader stepped down after proposing it and
@@ -88,6 +92,7 @@ func (c Config) logOutput() io.Writer {
 // Node is this process's membership in the cluster.
 type Node struct {
 	raft      *raft.Raft
+	fsm       *fsm
 	store     *kvs.Store
 	transport *guardedTransport
 	identity  *identity
@@ -116,6 +121,12 @@ type Node struct {
 	strayTerm uint64
 	// warned is set once a message from another cluster has been logged.
 	warned atomic.Bool
+
+	// commitPoint is the entry this node has to apply before it answers reads, or zero until a leader has
+	// named one. leaderTerm and leaderEntry are what learn works it out from, and only it touches them.
+	commitPoint atomic.Uint64
+	leaderTerm  uint64
+	leaderEntry uint64
 }
 
 // Start brings this node up and, if asked, starts a new cluster around it.
@@ -172,7 +183,8 @@ func Start(cfg Config, store *kvs.Store) (*Node, error) {
 	config.BatchApplyCh = true
 	config.Logger = hclog.New(&hclog.LoggerOptions{Name: "raft", Output: output, Level: hclog.Warn})
 
-	consensus, err := raft.NewRaft(config, &fsm{store: store, identity: id}, logs, logs, snapshots, transport)
+	machine := &fsm{store: store, identity: id}
+	consensus, err := raft.NewRaft(config, machine, logs, logs, snapshots, transport)
 	if err != nil {
 		_ = logs.Close()
 		_ = transport.Close()
@@ -181,9 +193,11 @@ func Start(cfg Config, store *kvs.Store) (*Node, error) {
 	}
 
 	node := &Node{
-		raft: consensus, store: store, transport: transport, identity: id, logs: logs, id: cfg.NodeID,
+		raft: consensus, fsm: machine, store: store, transport: transport, identity: id, logs: logs, id: cfg.NodeID,
 	}
-	transport.guard(node.admit)
+	// Raft has only brought back the snapshot. It applies the log once a leader says how much of it counts.
+	store.SetLoading(true)
+	transport.guard(node.admit, node.learn)
 
 	if err := node.bootstrapIfAsked(cfg, config.LocalID, logs, snapshots); err != nil {
 		_ = node.Close()
@@ -193,6 +207,7 @@ func Start(cfg Config, store *kvs.Store) (*Node, error) {
 
 	// Every change now arrives through consensus, including on the leader.
 	store.SetReplicator(node.Write)
+	go node.awaitCaughtUp()
 
 	return node, nil
 }
@@ -333,6 +348,11 @@ func (n *Node) admit(cluster string) error {
 		n.applyMu.Lock()
 		if n.raft.State() == raft.Leader {
 			n.strayTerm = n.raft.CurrentTerm()
+			// It caught up with a cluster of its own, which is not the one it is in.
+			if !n.store.Loading() {
+				n.store.SetLoading(true)
+				go n.awaitCaughtUp()
+			}
 		}
 		err := n.identity.adopt(cluster)
 		n.applyMu.Unlock()
@@ -466,8 +486,85 @@ func (n *Node) catchUp() error {
 	}
 
 	n.caughtUpTerm = term
+	n.store.SetLoading(false)
 
 	return nil
+}
+
+// awaitCaughtUp lets reads through once the store holds everything this node may have answered with before
+// it was restarted, and everything acknowledged before the leader it hears from was elected.
+func (n *Node) awaitCaughtUp() {
+	for n.store.Loading() && n.raft.State() != raft.Shutdown {
+		if point := n.commitPoint.Load(); point != 0 && n.holds(point) {
+			n.store.SetLoading(false)
+		}
+		n.catchUpAsLeader()
+
+		time.Sleep(catchUpPoll)
+	}
+}
+
+// catchUpAsLeader is catchUp for a leader nobody has written to yet. It leaves the cluster's id to the first
+// write, because a first node that lost its disk can only be taken back until it has one.
+func (n *Node) catchUpAsLeader() {
+	n.applyMu.Lock()
+	defer n.applyMu.Unlock()
+
+	if n.raft.State() != raft.Leader || n.raft.CurrentTerm() == n.strayTerm {
+		return
+	}
+	if n.raft.Barrier(applyTimeout).Error() == nil {
+		n.store.SetLoading(false)
+	}
+}
+
+// learn takes the first commit point from a leader that is sure to cover everything committed before it was
+// elected. Raft's own CommitIndex is no use for that:
+//
+//   - It stops at the end of this node's log, which may be far behind the leader's.
+//   - A new leader starts from what it knew as a follower, and this node may have known more. A leader only
+//     commits by committing an entry of its own term, so a commit index that reaches one is up to date.
+func (n *Node) learn(request *raft.AppendEntriesRequest) {
+	// Raft ignores a leader from an earlier term, which may have missed commits since.
+	if n.commitPoint.Load() != 0 || request.Term < n.raft.CurrentTerm() {
+		return
+	}
+
+	if request.Term != n.leaderTerm {
+		n.leaderTerm, n.leaderEntry = request.Term, 0
+	}
+	if n.leaderEntry == 0 && request.PrevLogTerm == request.Term {
+		n.leaderEntry = request.PrevLogEntry
+	}
+	for _, entry := range request.Entries {
+		if n.leaderEntry == 0 && entry.Term == request.Term {
+			n.leaderEntry = entry.Index
+		}
+	}
+
+	if n.leaderEntry != 0 && request.LeaderCommitIndex >= n.leaderEntry {
+		n.commitPoint.Store(request.LeaderCommitIndex)
+	}
+}
+
+// holds reports whether the store has every write up to index, which is committed. AppliedIndex alone does
+// not say so: it counts what Raft has queued for the store. The last write at or before index does, once the
+// store has applied it.
+func (n *Node) holds(index uint64) bool {
+	if n.raft.AppliedIndex() < index {
+		return false
+	}
+
+	// What a snapshot covers is in the store, and may be gone from the log.
+	snapshot, _ := strconv.ParseUint(n.raft.Stats()["last_snapshot_index"], 10, 64)
+	for ; index > max(snapshot, n.fsm.applied.Load()); index-- {
+		var entry raft.Log
+		if err := n.logs.GetLog(index, &entry); err != nil || entry.Type == raft.LogCommand {
+			return false
+		}
+	}
+
+	return true
 }
 
 // proposeIdentity gives the cluster an id. It is agreed on like a write, so that every node ends up with
@@ -627,6 +724,8 @@ func (n *Node) Close() error {
 type fsm struct {
 	store    *kvs.Store
 	identity *identity
+	// applied is the last entry Apply is done with.
+	applied atomic.Uint64
 }
 
 // Apply stops the process when it cannot do what the cluster agreed on. Raft would go on to the next entry,
@@ -638,6 +737,7 @@ func (f *fsm) Apply(entry *raft.Log) interface{} {
 		panic(fmt.Sprintf("kvs: this node cannot apply entry %d, which its cluster agreed on, and stops rather than "+
 			"go on with different data. If other nodes run a newer kvs, upgrade this one: %v", entry.Index, err))
 	}
+	f.applied.Store(entry.Index)
 	if err != nil {
 		return err
 	}

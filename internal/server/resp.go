@@ -391,6 +391,10 @@ func (c *respConn) writeFailure(err error) error {
 	if errors.Is(err, kvs.ErrNotLeader) {
 		return c.writer.WriteError(movedTo(err))
 	}
+	// Redis's word for it, which clients know to wait on.
+	if errors.Is(err, kvs.ErrLoading) {
+		return c.writer.WriteError("LOADING " + err.Error())
+	}
 
 	return c.writer.WriteError(err.Error())
 }

@@ -163,7 +163,8 @@ What that does and does not promise:
 - **Writes stop during an election.** Measured on three nodes on one machine, they came back
   between 1.3 and 3.0 seconds after the leader was stopped, over eight runs; expect longer over a
   real network. There is no way around the gap — the cluster is choosing who may accept writes.
-- Reads are answered by any node, from its own copy, and may be behind the leader.
+- Reads are answered by any node, from its own copy, and may be behind the leader. A node that has just
+  started refuses them until it has caught up.
 - A write sent to a node that is not the leader is refused and told where to go: `MOVED` over
   RESP, `409` over HTTP, `FAILED_PRECONDITION` over gRPC.
 - **Publish/subscribe does not cross nodes**, and `/healthz` says only that the process is

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"runtime"
@@ -484,7 +485,7 @@ func (c *respConn) cmdSelect(args [][]byte) error {
 // for the fields they need, so a superset is safe.
 func (c *respConn) cmdInfo(_ [][]byte) error {
 	keyCount, expiring := 0, 0
-	if err := c.read(func(tx *kvs.ReadTx) error {
+	err := c.read(func(tx *kvs.ReadTx) error {
 		// Both counts come off the expiry index rather than a walk of the keyspace: only a key
 		// carrying an expiry can be dead, so that index holds every candidate. Listing every key
 		// here also allocated a slice of the whole keyspace, which made INFO a lever a client
@@ -492,7 +493,9 @@ func (c *respConn) cmdInfo(_ [][]byte) error {
 		keyCount, expiring = tx.Len(), tx.Expiring()
 
 		return nil
-	}); err != nil {
+	})
+	loading := errors.Is(err, kvs.ErrLoading)
+	if err != nil && !loading {
 		return c.writeFailure(err)
 	}
 
@@ -524,8 +527,12 @@ func (c *respConn) cmdInfo(_ [][]byte) error {
 		// It is the field a client reads to learn there are no hash slots to ask about.
 		"cluster_enabled:0",
 		"",
-		"# Keyspace",
 	)
+	if loading {
+		// Redis's field for it. Without it the empty section below would read as an empty keyspace.
+		lines = append(lines, "# Persistence", "loading:1", "")
+	}
+	lines = append(lines, "# Keyspace")
 	if keyCount > 0 {
 		lines = append(lines, fmt.Sprintf("db0:keys=%d,expires=%d,avg_ttl=0", keyCount, expiring))
 	}

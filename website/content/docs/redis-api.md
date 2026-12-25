@@ -228,6 +228,9 @@ leader yet and the reply is `CLUSTERDOWN` instead. Reads are answered by any nod
 behind the leader. [Durability and Clustering](../clustering/) says how to read a value that is certainly
 current.
 
+**A cluster node that has just started answers reads with `LOADING`,** like a Redis that is still reading
+its data, until it has caught up with the cluster. `INFO` works meanwhile and reports `loading:1`.
+
 **`INFO` says which node you reached.** In a cluster the leader reports `role:master` and counts
 the others as `connected_slaves`; a follower reports `role:slave` and names the leader in
 `master_host` and `master_port`, so a client can find the node that takes writes without sending
