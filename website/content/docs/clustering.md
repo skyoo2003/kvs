@@ -237,7 +237,8 @@ protocol, and kvs is not Redis Cluster — there are no hash slots to ask about.
 **`/healthz` knows nothing about the cluster.** It answers `200` whenever the process is
 listening, and the gRPC health service always reports `SERVING`. A node that has lost contact
 with the majority and cannot accept a single write still looks healthy to both. They are
-liveness checks; treat them as "this process is up", not "this node is useful".
+liveness checks; treat them as "this process is up", not "this node is useful". `/readyz` is the check
+for that. It answers `503` on a node that can neither take a write nor name the leader.
 
 **No sharding.** Every node holds the whole keyspace, so the cluster is as large as one node can
 hold. All writes go through the one leader: this is built for staying up, not for throughput.

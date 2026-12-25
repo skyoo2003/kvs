@@ -22,7 +22,7 @@ one is an error rather than a value.
 
 | Protocol | Promised | Details |
 |---|---|---|
-| HTTP | `PUT`, `GET`, `DELETE` on `/v1/keys/{key}`, and `/healthz` — paths, methods, request and response bodies, status codes | [HTTP API](../http-api/) |
+| HTTP | `PUT`, `GET`, `DELETE` on `/v1/keys/{key}`, `/healthz` and `/readyz` — paths, methods, request and response bodies, status codes | [HTTP API](../http-api/) |
 | gRPC | The service defined by the protobuf files under `api/kvsv1`, and the standard gRPC health service | `api/kvsv1` |
 | RESP2 | The commands listed on the Redis API page, with the replies documented there | [Redis API](../redis-api/) |
 

@@ -253,3 +253,39 @@ func TestHTTPHandlerLimitsTheBody(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPReadyFollowsWhetherWritesAreTaken(t *testing.T) {
+	for name, tt := range map[string]struct {
+		err  error
+		want int
+	}{
+		"the leader":                     {want: http.StatusOK},
+		"a follower with a leader":       {err: &kvs.NotLeaderError{Leader: "127.0.0.1:6381"}, want: http.StatusOK},
+		"a node cut off from the others": {err: &kvs.NotLeaderError{}, want: http.StatusServiceUnavailable},
+		"a node whose log failed":        {err: errors.New("disk full"), want: http.StatusServiceUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := kvs.NewStore()
+			store.SetReplicator(func(func(*kvs.Tx) error) (int64, error) { return 0, tt.err })
+			handler := NewHTTPHandler(store)
+
+			for path, want := range map[string]int{"/readyz": tt.want, "/healthz": http.StatusOK} {
+				recorder := httptest.NewRecorder()
+				handler.ServeHTTP(recorder, newTestRequest(t, http.MethodGet, path, http.NoBody))
+				if recorder.Code != want {
+					t.Errorf("GET %s = %d, want %d", path, recorder.Code, want)
+				}
+			}
+		})
+	}
+}
+
+func TestHTTPReadyOnASingleNode(t *testing.T) {
+	store := kvs.NewStore()
+	recorder := httptest.NewRecorder()
+	NewHTTPHandler(store).ServeHTTP(recorder, newTestRequest(t, http.MethodGet, "/readyz", http.NoBody))
+	if recorder.Code != http.StatusOK || store.Revision() != 0 {
+		t.Errorf("GET /readyz = %d with revision %d after it, want %d and no write",
+			recorder.Code, store.Revision(), http.StatusOK)
+	}
+}

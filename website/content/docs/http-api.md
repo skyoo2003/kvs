@@ -63,6 +63,21 @@ curl http://localhost:3456/healthz
 
 Response `200` (no content).
 
+### `GET /readyz`
+
+Whether a write sent to this node now would be taken. Point a load balancer or a readiness probe here.
+
+```sh
+curl http://localhost:3456/readyz
+```
+
+Response `200` (no content) if this node takes writes, or if it is a follower and knows the leader.
+Reads work there, and a write is refused with the leader's address.
+
+Response `503` with the reason otherwise. That is a node that is cut off from the majority of its
+cluster, one that waits for an election, or one whose log failed and that refuses writes until it is
+restarted.
+
 ## Error Responses
 
 All errors return a JSON body:
@@ -78,6 +93,7 @@ All errors return a JSON body:
 | `405` | Method not allowed |
 | `409` | This node is in a cluster and is not the leader, so it cannot take the write |
 | `413` | Request body is larger than 64 MiB |
+| `503` | Only from `/readyz`: this node takes no writes and knows no node that does |
 | `500` | Internal server error, or the stored value is not a string or not valid UTF-8. In a cluster, a write may still have been applied |
 
 JSON carries text, so a binary value written over the [Redis API](../redis-api/) has to be read
@@ -95,4 +111,5 @@ unaffected: any node answers `GET`, though a follower's copy may be behind the l
 [Durability and Clustering](../clustering/).
 
 `GET /healthz` reports that this process is listening and nothing more — a node cut off from the
-cluster's majority, unable to accept a single write, still answers `200`.
+cluster's majority, unable to accept a single write, still answers `200`. `GET /readyz` answers `503` there. Do not restart
+a node because of `/readyz`, since a restart brings back neither the majority nor a full disk.

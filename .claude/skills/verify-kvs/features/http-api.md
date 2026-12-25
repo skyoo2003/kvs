@@ -21,7 +21,7 @@ Preconditions:
 
 - `$V up memory`, and `export KVS_VERIFY_FEATURE=http-api`.
 
-- **Health.** `$V http 0 GET /healthz` answers `200` with no body.
+- **Health.** `$V http 0 GET /healthz` answers `200` with no body, and so does `$V http 0 GET /readyz`.
 - **Put.** `$V http 0 PUT /v1/keys/k '{"value":"v1"}'` answers `204`.
 - **Get.** `$V http 0 GET /v1/keys/k` answers `200` and `{"key":"k","value":"v1"}`.
 - **Shared keyspace.** `$V resp 0 GET k` prints `v1`. After `$V resp 0 SET fromredis r`, `$V http 0 GET /v1/keys/fromredis` shows `r`.

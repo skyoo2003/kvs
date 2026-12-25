@@ -166,7 +166,7 @@ What that does and does not promise:
 - A write sent to a node that is not the leader is refused and told where to go: `MOVED` over
   RESP, `409` over HTTP, `FAILED_PRECONDITION` over gRPC.
 - **Publish/subscribe does not cross nodes**, and `/healthz` says only that the process is
-  listening — a node that has lost the majority still answers `200`.
+  listening — a node that has lost the majority still answers `200`. `/readyz` answers `503` there.
 - `--data-dir` is required in a cluster, and so is a `--node-id` if there is no `--resp-addr` to
   borrow one from.
 - No sharding. Every node holds the whole keyspace, and writes are serialized through the leader.
