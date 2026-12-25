@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'A cluster node that cannot apply a write the others agreed on now stops with an error. It used to go on with different data.'
-time: 2026-12-25T13:08:00.000000+09:00
-custom:
-  Issue: "322"

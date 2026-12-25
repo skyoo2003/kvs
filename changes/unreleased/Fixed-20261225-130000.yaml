@@ -1,5 +1,0 @@
-kind: Fixed
-body: 'Running out of file descriptors no longer stops the server. The RESP listener waits and accepts again, where it used to end the process along with HTTP and gRPC.'
-time: 2026-12-25T13:00:00.000000+09:00
-custom:
-  Issue: "314"

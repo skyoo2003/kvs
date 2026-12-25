@@ -1,5 +1,0 @@
-kind: Documentation
-body: 'The documentation says how to read a value that is certainly current in a cluster, and that the Raft port has neither a password nor encryption.'
-time: 2026-12-25T13:07:00.000000+09:00
-custom:
-  Issue: "321"
