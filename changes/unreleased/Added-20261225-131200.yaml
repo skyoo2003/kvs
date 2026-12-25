@@ -2,4 +2,4 @@ kind: Added
 body: '`kvs recover` makes a new cluster out of the data directory of one node when the majority is lost for good. Until now that data could not be read any more. It also turns a copy of a stopped follower into a backup.'
 time: 2026-12-25T13:12:00.000000+09:00
 custom:
-  Issue: "0"
+  Issue: "340"
