@@ -59,6 +59,7 @@ const (
 	respCmdLPop             = "LPOP"
 	respCmdSInter           = "SINTER"
 	respCmdSUnion           = "SUNION"
+	respCmdZRangeByScore    = "ZRANGEBYSCORE"
 	respCmdZRevRange        = "ZREVRANGE"
 	respCmdZRevRangeByScore = "ZREVRANGEBYSCORE"
 	respCmdZRevRank         = "ZREVRANK"
@@ -265,12 +266,14 @@ func respZSetCommands() map[string]respCommand {
 		"ZCOUNT":                {run: (*respConn).cmdZCount, minArgs: 4, maxArgs: 4},
 		"ZINCRBY":               {run: (*respConn).cmdZIncrBy, minArgs: 4, maxArgs: 4},
 		"ZMSCORE":               {run: (*respConn).cmdZScore, minArgs: 3, maxArgs: -1},
-		"ZRANGE":                {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: 5},
-		"ZRANGEBYSCORE":         {run: (*respConn).cmdZRangeByScore, minArgs: 4, maxArgs: 5},
+		"ZPOPMIN":               {run: (*respConn).cmdZPopMin, minArgs: 2, maxArgs: -1},
+		"ZRANGE":                {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: -1},
+		respCmdZRangeByScore:    {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: -1},
 		"ZRANK":                 {run: (*respConn).cmdZRank, minArgs: 3, maxArgs: 3},
 		"ZREM":                  {run: (*respConn).cmdZRem, minArgs: 3, maxArgs: -1},
-		respCmdZRevRange:        {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: 5},
-		respCmdZRevRangeByScore: {run: (*respConn).cmdZRangeByScore, minArgs: 4, maxArgs: 5},
+		"ZREMRANGEBYSCORE":      {run: (*respConn).cmdZRemRangeByScore, minArgs: 4, maxArgs: 4},
+		respCmdZRevRange:        {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: -1},
+		respCmdZRevRangeByScore: {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: -1},
 		respCmdZRevRank:         {run: (*respConn).cmdZRank, minArgs: 3, maxArgs: 3},
 		"ZSCAN":                 {run: (*respConn).cmdZScan, minArgs: 3, maxArgs: -1},
 		respCmdZScore:           {run: (*respConn).cmdZScore, minArgs: 3, maxArgs: 3},

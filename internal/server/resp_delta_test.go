@@ -72,7 +72,8 @@ func randomCommand(random *rand.Rand) []any {
 		return [][]any{
 			{"DEL", key}, {"RENAME", key, other}, {"COPY", key, other, "REPLACE"},
 			{"EXPIRE", key, 1000 + random.IntN(1000)}, {"PERSIST", key}, {"SET", key, "text"},
-		}[random.IntN(6)]
+			{"EXPIRE", key, 1000 + random.IntN(1000), []string{"NX", "XX", "GT", "LT"}[random.IntN(4)]},
+		}[random.IntN(7)]
 	}
 
 	switch kind {
@@ -86,14 +87,16 @@ func randomCommand(random *rand.Rand) []any {
 		return [][]any{
 			{"HSET", key, item(), item(), item(), item()}, {"HSETNX", key, item(), item()},
 			{"HDEL", key, item(), item()}, {"HINCRBY", key, "n", small()}, {"HINCRBYFLOAT", key, "f", 0.5},
-		}[random.IntN(5)]
+			{"HMSET", key, item(), item()},
+		}[random.IntN(6)]
 	case "set":
 		return [][]any{{"SADD", key, item(), item()}, {"SREM", key, item(), item()}, {"SPOP", key, 1}}[random.IntN(3)]
 	default:
 		return [][]any{
 			{"ZADD", key, small(), item(), small(), item()}, {"ZADD", key, "GT", small(), item()},
 			{"ZREM", key, item(), item()}, {"ZINCRBY", key, 0.5, item()}, {"ZADD", key, "-inf", item()},
-		}[random.IntN(5)]
+			{"ZREMRANGEBYSCORE", key, small(), "(2"}, {"ZPOPMIN", key, random.IntN(3)},
+		}[random.IntN(7)]
 	}
 }
 
@@ -169,6 +172,88 @@ func TestAChangeToALargeListIsLoggedSmall(t *testing.T) {
 	mustRESP(t, "RPUSH", client.RPush(t.Context(), "big", "one more").Err())
 	if grew := size() - before; grew > 200 {
 		t.Errorf("one more item added %d bytes to the log, want at most 200", grew)
+	}
+}
+
+// A limiter calls these on every request, and most calls find nothing to do.
+func TestCommandsThatChangeNothingLogNothing(t *testing.T) {
+	dir := t.TempDir()
+	store, client, _ := openServed(t, dir)
+	for _, command := range [][]any{
+		{"ZADD", "z", 5, "m"}, {"EXPIRE", "z", 100}, {"SET", "forever", "v"},
+	} {
+		mustRESP(t, fmt.Sprintf("%q", command), client.Do(t.Context(), command...).Err())
+	}
+	logged := func() string {
+		log, err := os.ReadFile(filepath.Join(dir, "kvs.log")) //nolint:gosec // The test's own directory.
+		mustRESP(t, "ReadFile", err)
+
+		return string(log)
+	}
+
+	want, wantLog := everything(t, store), logged()
+	for _, command := range [][]any{
+		{"ZREMRANGEBYSCORE", "z", "-inf", "(5"}, {"ZREMRANGEBYSCORE", "none", "-inf", "+inf"},
+		{"ZPOPMIN", "z", 0}, {"ZPOPMIN", "none"}, {"EXPIRE", "z", 50, "NX"}, {"EXPIRE", "z", 50, "GT"},
+		{"EXPIRE", "z", 200, "LT"}, {"EXPIRE", "forever", 50, "XX"}, {"EXPIRE", "forever", 50, "GT"},
+	} {
+		mustRESP(t, fmt.Sprintf("%q", command), client.Do(t.Context(), command...).Err())
+	}
+	if got := everything(t, store); got != want {
+		t.Errorf("the keyspace is now:\n%s\nwant:\n%s", got, want)
+	}
+	if got := logged(); got != wantLog {
+		t.Errorf("the log grew by %q", strings.TrimPrefix(got, wantLog))
+	}
+}
+
+// A cluster is sent whole values, so what a follower holds says whether every change was recorded. The
+// two stores are driven the way internal/cluster does it, without the elections a loaded machine upsets.
+func TestCollectionCommandsReachAFollower(t *testing.T) {
+	leader, err := OpenStore(Config{})
+	mustRESP(t, "OpenStore", err)
+	follower, err := OpenStore(Config{})
+	mustRESP(t, "OpenStore", err)
+
+	leader.SetReplicator(func(fn func(tx *kvs.Tx) error) (int64, error) {
+		lines, err := leader.Speculate(fn)
+		if err != nil || len(lines) == 0 {
+			return leader.Revision(), err
+		}
+		rev := leader.Revision() + 1
+		if _, err := follower.ApplyReplicated(rev, lines); err != nil {
+			return 0, err
+		}
+
+		return leader.ApplyReplicated(rev, lines)
+	})
+
+	client, stop := serveRESP(t, leader)
+	t.Cleanup(stop)
+	ctx := t.Context()
+	for _, command := range [][]any{
+		{"HMSET", "h", "a", 1, "b", 2}, {"EXPIRE", "h", 100, "NX"}, {"EXPIRE", "h", 200, "GT"},
+		{"ZADD", "z", 1, "a", 2, "b", 3, "c", 4, "d"}, {"ZREMRANGEBYSCORE", "z", "-inf", "(2"}, {"ZPOPMIN", "z"},
+		{"ZADD", "gone", 1, "a"}, {"ZPOPMIN", "gone", 5}, {"ZADD", "gone2", 1, "a"}, {"ZREMRANGEBYSCORE", "gone2", 1, 1},
+	} {
+		mustRESP(t, fmt.Sprintf("%q", command), client.Do(ctx, command...).Err())
+	}
+	random := rand.New(rand.NewPCG(1, 0)) //nolint:gosec // A repeatable sequence, not a secret.
+	for range 200 {
+		_ = client.Do(ctx, randomCommand(random)...).Err()
+	}
+
+	want := everything(t, leader)
+	for _, held := range []string{"h rev", "z rev"} {
+		if !strings.Contains(want, held) {
+			t.Fatalf("the leader holds no %q:\n%s", held, want)
+		}
+	}
+	if strings.Contains(want, "gone") {
+		t.Errorf("an emptied sorted set is still there:\n%s", want)
+	}
+	if got := everything(t, follower); got != want {
+		t.Errorf("the follower holds:\n%s\nwant:\n%s", got, want)
 	}
 }
 

@@ -163,6 +163,30 @@ func TestRESPEvalInsideMulti(t *testing.T) {
 	client.do("$1"+respCRLF+"v"+respCRLF, "GET", "k")
 }
 
+// A sliding-window limiter as clients write it: drop what left the window, count, add, set an expiry.
+func TestLimiterRunsInAScriptAndATransaction(t *testing.T) {
+	client := newRESPClient(t, kvs.NewStore())
+
+	const limiter = `redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', '(' .. (ARGV[1] - 10))
+		if redis.call('ZCARD', KEYS[1]) >= 2 then return 0 end
+		redis.call('ZADD', KEYS[1], ARGV[1], ARGV[1])
+		redis.call('PEXPIRE', KEYS[1], 10000, 'NX')
+		return 1`
+	for _, call := range []struct{ now, want string }{{"1", ":1"}, {"2", ":1"}, {"3", ":0"}, {"12", ":1"}, {"12", ":0"}} {
+		client.do(call.want+respCRLF, "EVAL", limiter, "1", "window", call.now)
+	}
+	client.do(":10"+respCRLF, "TTL", "window")
+
+	client.do("+OK"+respCRLF, "MULTI")
+	for _, queued := range [][]string{
+		{"ZREMRANGEBYSCORE", "window", "-inf", "(12"}, {"ZRANGE", "window", "0", "+inf", "BYSCORE", "LIMIT", "0", "5"},
+		{"ZPOPMIN", "window"}, {"EXPIRE", "window", "5", "XX"}, {"HMSET", "h", "f", "v"},
+	} {
+		client.do("+QUEUED"+respCRLF, queued...)
+	}
+	client.do("*5"+respCRLF+":1"+respCRLF+respArray("12")+respArray("12", "12")+":0"+respCRLF+"+OK"+respCRLF, "EXEC")
+}
+
 func TestRESPEvalShaAnswersNoScriptSoClientsFallBack(t *testing.T) {
 	client := newRESPClient(t, kvs.NewStore())
 

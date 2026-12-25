@@ -290,21 +290,91 @@ func (c *respConn) cmdZIncrBy(args [][]byte) error {
 	return c.writer.WriteBulkString(respFormatFloat(result))
 }
 
-// cmdZRange handles ZRANGE and ZREVRANGE, which take positions in the sorted order.
+// respZRangeOptions says how a command of the ZRANGE family selects and what it answers with.
+type respZRangeOptions struct {
+	byScore    bool
+	reverse    bool
+	withScores bool
+	offset     int
+	limit      int
+}
+
+// respZRangeNamed holds the commands whose names already say what the BYSCORE and REV of ZRANGE do.
+var respZRangeNamed = map[string]respZRangeOptions{
+	respCmdZRangeByScore:    {byScore: true},
+	respCmdZRevRange:        {reverse: true},
+	respCmdZRevRangeByScore: {byScore: true, reverse: true},
+}
+
+// parseZRangeOptions reads the trailing options. Only ZRANGE takes BYSCORE and REV, and each once.
+func parseZRangeOptions(args [][]byte) (respZRangeOptions, error) {
+	opts, named := respZRangeNamed[respUpper(args[0])]
+	opts.limit = -1
+
+	for i := 4; i < len(args); i++ {
+		switch option := respUpper(args[i]); {
+		case option == respOptWithScores:
+			opts.withScores = true
+		case option == "LIMIT" && i+2 < len(args):
+			var err error
+			if opts.offset, opts.limit, err = respParseIndexPair(args[i+1], args[i+2]); err != nil {
+				return opts, err
+			}
+			i += 2
+		case option == "REV" && !named && !opts.reverse:
+			opts.reverse = true
+		case option == "BYSCORE" && !named && !opts.byScore:
+			opts.byScore = true
+		default:
+			return opts, errRESPSyntax
+		}
+	}
+
+	// Redis cannot tell a limit of -1 from none, so it lets that one through.
+	if opts.limit != -1 && !opts.byScore {
+		return opts, errRESPLimitByRank
+	}
+
+	return opts, nil
+}
+
+// page applies LIMIT to the members a score range selected. A negative count means all of them, and a
+// negative offset none.
+func (o respZRangeOptions) page(members []string) []string {
+	if o.offset < 0 || o.offset >= len(members) {
+		return nil
+	}
+	members = members[o.offset:]
+	if o.limit >= 0 && o.limit < len(members) {
+		members = members[:o.limit]
+	}
+
+	return members
+}
+
+// cmdZRange handles ZRANGE, ZREVRANGE, ZRANGEBYSCORE, and ZREVRANGEBYSCORE, which select by position in
+// the sorted order or by score. A reversed score range takes its bounds highest first, as Redis does.
 func (c *respConn) cmdZRange(args [][]byte) error {
-	start, end, err := respParseIndexPair(args[2], args[3])
+	opts, err := parseZRangeOptions(args)
 	if err != nil {
 		return c.writeFailure(err)
 	}
 
-	withScores, err := respParseWithScores(args[4:])
+	var start, end int
+	var low, high respScoreBound
+	switch {
+	case opts.byScore && opts.reverse:
+		low, high, err = respParseScoreRange(args[3], args[2])
+	case opts.byScore:
+		low, high, err = respParseScoreRange(args[2], args[3])
+	default:
+		start, end, err = respParseIndexPair(args[2], args[3])
+	}
 	if err != nil {
 		return c.writeFailure(err)
 	}
 
-	reverse := respUpper(args[0]) == respCmdZRevRange
 	var items []string
-
 	if err := c.read(func(tx *kvs.ReadTx) error {
 		zset, err := respReadZSet(tx, string(args[1]))
 		if err != nil {
@@ -312,12 +382,21 @@ func (c *respConn) cmdZRange(args [][]byte) error {
 		}
 
 		members := zset.sorted()
-		if reverse {
-			members = zset.reversed()
+		if opts.byScore {
+			members = zset.between(low, high)
 		}
-		if from, to, ok := respRange(start, end, len(members)); ok {
-			items = respWithScores(members[from:to], zset, withScores)
+		if opts.reverse {
+			// It copies, because the cached order must not be reversed in place.
+			members = slices.Clone(members)
+			slices.Reverse(members)
 		}
+		if opts.byScore {
+			members = opts.page(members)
+		} else {
+			from, to, _ := respRange(start, end, len(members))
+			members = members[from:to]
+		}
+		items = respWithScores(members, zset, opts.withScores)
 
 		return nil
 	}); err != nil {
@@ -327,42 +406,72 @@ func (c *respConn) cmdZRange(args [][]byte) error {
 	return c.writer.WriteStrings(items)
 }
 
-// cmdZRangeByScore handles ZRANGEBYSCORE and ZREVRANGEBYSCORE, which select by score. The
-// reverse form takes its bounds highest first, as Redis does.
-func (c *respConn) cmdZRangeByScore(args [][]byte) error {
-	reverse := respUpper(args[0]) == respCmdZRevRangeByScore
-
-	first, second := args[2], args[3]
-	if reverse {
-		first, second = second, first
-	}
-	low, high, err := respParseScoreRange(first, second)
+// cmdZRemRangeByScore goes over the scores rather than the sorted order, which the write that usually
+// comes before it has dropped.
+func (c *respConn) cmdZRemRangeByScore(args [][]byte) error {
+	low, high, err := respParseScoreRange(args[2], args[3])
 	if err != nil {
 		return c.writeFailure(err)
 	}
 
-	withScores, err := respParseWithScores(args[4:])
+	var delta respDelta
+	if err := c.write(func(tx *kvs.Tx) error {
+		entry, ok := tx.Get(string(args[1]))
+		if !ok {
+			return nil
+		}
+
+		zset, err := respZSetOf(entry)
+		if err != nil {
+			return err
+		}
+
+		for member, score := range zset.members() {
+			if low.atLeast(score) && high.atMost(score) {
+				zset.remove(member)
+				delta.Remove = append(delta.Remove, member)
+			}
+		}
+		if len(delta.Remove) > 0 {
+			respStoreCollection(tx, string(args[1]), entry, zset, zset.len(), &delta)
+		}
+
+		return nil
+	}); err != nil {
+		return c.writeFailure(err)
+	}
+
+	return c.writer.WriteInt(int64(len(delta.Remove)))
+}
+
+func (c *respConn) cmdZPopMin(args [][]byte) error {
+	if len(args) > 3 {
+		return c.writeFailure(errRESPSyntax)
+	}
+	count, _, err := respParseOptionalCount(args)
 	if err != nil {
 		return c.writeFailure(err)
 	}
 
 	var items []string
-	if err := c.read(func(tx *kvs.ReadTx) error {
-		zset, err := respReadZSet(tx, string(args[1]))
+	if err := c.write(func(tx *kvs.Tx) error {
+		entry, ok := tx.Get(string(args[1]))
+		if !ok {
+			return nil
+		}
+
+		zset, err := respZSetOf(entry)
 		if err != nil {
 			return err
 		}
 
-		selected := make([]string, 0, zset.len())
-		for _, member := range zset.sorted() {
-			if score, _ := zset.score(member); low.atLeast(score) && high.atMost(score) {
-				selected = append(selected, member)
-			}
+		lowest := zset.sorted()[:min(count, zset.len())]
+		if len(lowest) == 0 {
+			return nil
 		}
-		if reverse {
-			slices.Reverse(selected)
-		}
-		items = respWithScores(selected, zset, withScores)
+		items = respWithScores(lowest, zset, true)
+		zset.removeLowest(len(lowest))
+		respStoreCollection(tx, string(args[1]), entry, zset, zset.len(), &respDelta{Remove: lowest})
 
 		return nil
 	}); err != nil {
@@ -473,17 +582,6 @@ func respParseScoreBound(raw []byte) (respScoreBound, error) {
 // respParseScore reads a ZADD score. Redis accepts the infinities but refuses NaN.
 func respParseScore(raw []byte) (float64, error) {
 	return respParseFloat(string(raw))
-}
-
-func respParseWithScores(args [][]byte) (bool, error) {
-	if len(args) == 0 {
-		return false, nil
-	}
-	if len(args) != 1 || respUpper(args[0]) != respOptWithScores {
-		return false, errRESPSyntax
-	}
-
-	return true, nil
 }
 
 // respWithScores interleaves each member with its score when the caller asked for scores.

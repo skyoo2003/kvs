@@ -55,8 +55,10 @@ var (
 	errRESPNoIncrOption   = errors.New("ERR ZADD with the INCR option is not supported")
 	errRESPNotFinite      = errors.New("ERR increment would produce NaN or Infinity")
 	errRESPNaNResult      = errors.New("ERR resulting score is not a number (NaN)")
-	errRESPExpireNX       = errors.New("ERR NX and XX, GT or LT options at the same time are not compatible")
-	errRESPExpireGTLT     = errors.New("ERR GT and LT options at the same time are not compatible")
+	errRESPLimitByRank    = errors.New(
+		"ERR syntax error, LIMIT is only supported in combination with either BYSCORE or BYLEX")
+	errRESPExpireNX   = errors.New("ERR NX and XX, GT or LT options at the same time are not compatible")
+	errRESPExpireGTLT = errors.New("ERR GT and LT options at the same time are not compatible")
 
 	// errRESPWrongPass and errRESPNoPassword carry protocol messages rather than Go error
 	// messages, so they keep the exact text and trailing punctuation Redis sends.
