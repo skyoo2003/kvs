@@ -62,7 +62,7 @@ func TestSoakMeasuresLogGrowth(t *testing.T) {
 		now := time.Now()
 		// A live process never has a zero heap, so zero is still "not read yet".
 		if warmup == 0 && now.After(warmupAt) {
-			warmup = heapInUse()
+			warmup = heapRetained()
 		}
 
 		if writes%soakSizeEvery == 0 && logBytes(t, dir) > soakSizeCap {
@@ -73,7 +73,7 @@ func TestSoakMeasuresLogGrowth(t *testing.T) {
 	}
 
 	reportGrowth(t, dir, writes, time.Since(start), capped)
-	assertHeapSettled(t, warmup, heapInUse())
+	assertHeapSettled(t, warmup, heapRetained())
 }
 
 func reportGrowth(t *testing.T, dir string, writes int, elapsed time.Duration, capped bool) {
@@ -98,26 +98,27 @@ func assertHeapSettled(t *testing.T, warmup, final uint64) {
 	// A run that hit the size cap before the baseline was due has nothing to compare, and a
 	// baseline of zero would turn the result the cap exists to produce into a failure.
 	if warmup == 0 {
-		t.Logf("heap in use: %d bytes at the end, with no settled reading to compare it to", final)
+		t.Logf("heap retained: %d bytes at the end, with no settled reading to compare it to", final)
 
 		return
 	}
 
-	t.Logf("heap in use: %d bytes once settled, %d bytes at the end", warmup, final)
+	t.Logf("heap retained: %d bytes once settled, %d bytes at the end", warmup, final)
 
 	if limit := warmup + warmup/2; final > limit {
-		t.Errorf("heap in use went from %d to %d bytes, want at most %d", warmup, final, limit)
+		t.Errorf("heap retained went from %d to %d bytes, want at most %d", warmup, final, limit)
 	}
 }
 
-func heapInUse() uint64 {
+func heapRetained() uint64 {
 	// Collect first: the question is what is retained, not what has yet to be swept.
 	runtime.GC()
 
 	var stats runtime.MemStats
 	runtime.ReadMemStats(&stats)
 
-	return stats.HeapInuse
+	// Not HeapInuse. That counts whole spans, and how full they are varies more than this small a heap does.
+	return stats.HeapAlloc
 }
 
 func logBytes(t *testing.T, dir string) int64 {
