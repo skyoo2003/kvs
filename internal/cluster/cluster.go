@@ -21,6 +21,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -340,7 +341,8 @@ func (n *Node) readyToLead() error {
 }
 
 // admit decides whether Raft gets to see a message from a node of the given cluster. A node from before
-// there were ids sends none, and is let in so that a cluster can be upgraded one node at a time.
+// there were ids sends none, and is let in so that a cluster can be upgraded one node at a time, unless
+// this cluster was recovered.
 func (n *Node) admit(cluster string) error {
 	own := n.identity.get()
 	if own == "" && cluster != "" {
@@ -361,8 +363,11 @@ func (n *Node) admit(cluster string) error {
 		}
 		own = n.identity.get()
 	}
-	if cluster == "" || cluster == own {
+	if cluster == own || (cluster == "" && !strings.HasPrefix(own, recoveredMark)) {
 		return nil
+	}
+	if cluster == "" {
+		cluster = "(without an id)"
 	}
 
 	if n.warned.CompareAndSwap(false, true) {

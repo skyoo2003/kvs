@@ -96,7 +96,8 @@ it). `SpeculateBatch` leaves the store as it found it (`pkg/kvs/speculate_test.g
 stays on disk.
 
 **Left out.** Messages between two clusters
-(`TestANodeThatLostItsDiskDoesNotSplitTheCluster`). Reads, which may be stale by design; snapshots and `ReplaceWith`; membership changes;
+(`TestANodeThatLostItsDiskDoesNotSplitTheCluster`). `kvs recover`, which makes entries final that no majority
+agreed on (`recover_test.go`). Reads, which may be stale by design; snapshots and `ReplaceWith`; membership changes;
 expiry; `WATCH` (`TestABatchDoesNotHideAConflictFromAWatch`); a write that changes nothing, whose answer
 depends on the batch it was in (`TestAnAnswerDoesNotOutliveTheBatchItBuiltOn`); a node closing
 (`TestCloseLeavesNoWriteWaiting`); encode and decode errors, and disk errors; the single-node

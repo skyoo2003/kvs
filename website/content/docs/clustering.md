@@ -147,6 +147,48 @@ A cluster from before there were ids gets one with the first write or `KVS.JOIN`
 becomes the leader, and each node learns it from the leader once that node is upgraded too. Until then it
 is not protected.
 
+### When the majority is lost for good
+
+Two of three nodes are gone and will not come back. The one that is left cannot be elected: writes answer
+`CLUSTERDOWN`, and after a restart reads answer `LOADING`. `KVS.LEAVE` needs a majority too. `kvs recover`
+makes a new cluster out of the data directory of one stopped node.
+
+Use it only if the majority cannot be brought back. If enough of the old nodes can still start with their
+directories, start them instead, and nothing is lost.
+
+- **What this node does not hold is lost,** also if it was acknowledged. A majority had it, and this node may
+  not have been part of it.
+- **A write whose outcome was unknown may become final.** The directory may hold writes the cluster never
+  agreed on, and nobody is left to say which.
+- **Recover exactly one node.** Two recovered nodes are two clusters with different data.
+- **Never use the directories of the other nodes again.** The recovered cluster has a new id and refuses
+  them, but a node that never learned the id of its cluster is not protected from joining with old data.
+
+1. Stop every node that is left, and copy their data directories.
+2. Find the most advanced one. Without `--yes`, `kvs recover` changes nothing and prints the last entry of a
+   directory. The highest term wins, and among equal terms the highest index:
+
+   ```sh
+   $ kvs recover --data-dir /var/lib/kvs3 --raft-addr 127.0.0.1:7903 --node-id 127.0.0.1:6383
+   ...
+   Last entry:       term 4, index 20013
+   ```
+
+   `--node-id` is the one the node had, which is its `--resp-addr` if you never set it. If the directory does
+   not know it, the command refuses and lists those it does.
+3. Run the same command with `--yes` on that node alone. If it is interrupted or fails, do not start the node.
+   Run it again.
+4. Start that node as before but without `--join`. It takes writes at once.
+5. Give each other node an empty data directory and start it with `--join` and the address of the recovered
+   node. Two of them make it three nodes again. If an old node still runs, it and the new cluster refuse each
+   other and both log it. Stop the old one and empty its directory, not the recovered node's.
+
+**A copy of a stopped follower is a backup of the cluster.** Stop one follower, copy its data directory, and
+start it again. The others carry on meanwhile. To restore, run `kvs recover` on the copy with that follower's
+`--node-id`, and add nodes as above. The copy holds what that follower had when it stopped, which can be
+slightly less than what the cluster had acknowledged. A restored cluster has an id of its own, so it does not
+mix with the original if that is still running.
+
 ### What it promises
 
 **An acknowledged write survives losing a minority.** A majority has it on disk before the
@@ -203,7 +245,8 @@ longer the leader. This costs a write, so keep it for the reads that need it.
 never agreed on, and only a leader can say which. Until it has applied everything up to a point the
 leader named, it answers `LOADING` over RESP, `503` over HTTP and `UNAVAILABLE` over gRPC, so a key it has
 not loaded yet is never reported as missing. That usually takes moments, but a node that comes back while
-there is no majority refuses reads until there is one. Once it has caught up it answers reads for as long
+there is no majority refuses reads until there is one. If there never will be, see
+[When the majority is lost for good](#when-the-majority-is-lost-for-good). Once it has caught up it answers reads for as long
 as it runs, also when it loses the majority later. `/readyz` answers `503` until then.
 
 The first node of a cluster is the exception. If it lost its data directory and is started without

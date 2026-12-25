@@ -61,6 +61,28 @@ those: a credential passed as an argument is visible to anything that can list p
 | Cluster to join | `join` | `KVS_JOIN` |
 | Node identity | `node_id` | `KVS_NODE_ID` |
 
+### `recover`
+
+Make a new cluster out of the data directory of one stopped node, after the majority was lost for good.
+Read [When the majority is lost for good](../clustering/#when-the-majority-is-lost-for-good) first: what the
+directory does not hold is lost.
+
+```sh
+$ kvs recover --data-dir /var/lib/kvs --raft-addr 10.0.0.1:7901 --node-id 10.0.0.1:6379        # only look
+$ kvs recover --data-dir /var/lib/kvs --raft-addr 10.0.0.1:7901 --node-id 10.0.0.1:6379 --yes  # do it
+```
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--data-dir` | Directory of the node to recover from | — (required) |
+| `--raft-addr` | Address the other cluster nodes will reach this one on | — (required) |
+| `--node-id` | Identity this node had in the cluster | `resp_addr`, as for `serve` |
+| `--yes` | Go ahead; without it the command prints what it would do and changes nothing | off |
+
+The first three have the config keys and environment variables that `serve` has. `--yes` has none. The command
+exits 1 and changes no data if the directory is in use, is not a cluster node's, holds no entries, has a format this build
+does not know, or belongs to a cluster without that node id.
+
 ### `version`
 
 Print the CLI version.

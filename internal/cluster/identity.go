@@ -16,7 +16,8 @@ import (
 // starts a new cluster, on an address the old one still calls a member.
 //
 // So a cluster has an id. Its first leader draws one and has the cluster agree on it like on a write, a
-// node keeps the first it learns next to its Raft log, and every message between nodes carries it.
+// node keeps the first it learns next to its Raft log, and every message between nodes carries it. Only
+// Recover replaces it.
 
 // clusterIDKey is where the Raft store keeps the id. Losing the one means losing the other.
 var clusterIDKey = []byte("kvs-cluster-id")
@@ -25,6 +26,10 @@ var clusterIDKey = []byte("kvs-cluster-id")
 // The address is the one field of a message that Raft leaves to its transport to encode. A node from
 // before there were ids takes the whole for the address, which it only prints and compares.
 const clusterIDMark = "#"
+
+// recoveredMark starts the id of a cluster made by Recover. Nobody in it has run without an id, so there a
+// message without one can only come from the old cluster.
+const recoveredMark = "recovered-"
 
 // identity is the id of the cluster this node is in, or nothing until it has learned one.
 type identity struct {
