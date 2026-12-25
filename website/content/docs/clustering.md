@@ -199,6 +199,17 @@ EXEC
 `EXEC` only answers once a majority has agreed to the write, which it does not for a node that is no
 longer the leader. This costs a write, so keep it for the reads that need it.
 
+**A node that has just started refuses reads until it has caught up.** Its log may hold writes the cluster
+never agreed on, and only a leader can say which. Until it has applied everything up to a point the
+leader named, it answers `LOADING` over RESP, `503` over HTTP and `UNAVAILABLE` over gRPC, so a key it has
+not loaded yet is never reported as missing. That usually takes moments, but a node that comes back while
+there is no majority refuses reads until there is one. Once it has caught up it answers reads for as long
+as it runs, also when it loses the majority later. `/readyz` answers `503` until then.
+
+The first node of a cluster is the exception. If it lost its data directory and is started without
+`--join`, it cannot tell that there ever was a cluster, so it answers as a new and empty one until the
+others reach it.
+
 **The port between the nodes is open to anyone who reaches it.** `--raft-addr` has no password and no
 encryption, and `resp_password` does not cover it. Whoever can connect to it can take part in the cluster,
 which means changing or deleting everything in it. Let only the nodes themselves reach that port, with a
@@ -245,7 +256,8 @@ protocol, and kvs is not Redis Cluster — there are no hash slots to ask about.
 listening, and the gRPC health service always reports `SERVING`. A node that has lost contact
 with the majority and cannot accept a single write still looks healthy to both. They are
 liveness checks; treat them as "this process is up", not "this node is useful". `/readyz` is the check
-for that. It answers `503` on a node that can neither take a write nor name the leader.
+for that. It answers `503` on a node that can neither take a write nor name the leader, and on one that
+has not caught up since it started.
 
 **No sharding.** Every node holds the whole keyspace, so the cluster is as large as one node can
 hold. All writes go through the one leader: this is built for staying up, not for throughput.

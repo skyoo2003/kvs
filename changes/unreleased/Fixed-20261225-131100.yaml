@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A restarted cluster node refuses reads until it has caught up: `LOADING`, `503` or `UNAVAILABLE`, and 503 from `/readyz`. It used to answer that existing keys do not exist, for as long as there was no majority.'
+time: 2026-12-25T13:11:00.000000+09:00
+custom:
+  Issue: "0"
