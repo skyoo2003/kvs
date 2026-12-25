@@ -537,12 +537,15 @@ type Speculation struct {
 // for each it ran. It stops after a write to a watched key, because a watch learns of a change only
 // when the change is applied: a later function asking its Watch would be told nothing had happened.
 //
-// check may refuse what a function would change, once it is encoded. That function fails with its error,
-// like one that returned it. Nil refuses nothing.
+// check sees what each function would change, once it is encoded. A function it gives an error for fails
+// with that, like one that returned it. When it says last, the functions after this one do not run. Nil
+// lets everything through.
 //
 // Exported for internal/cluster to reach across the package boundary, and outside the v1
 // compatibility promise: see website/content/docs/compatibility.md.
-func (s *Store) SpeculateBatch(fns []func(tx *Tx) error, check func(lines [][]byte) error) []Speculation {
+func (s *Store) SpeculateBatch(
+	fns []func(tx *Tx) error, check func(lines [][]byte) (last bool, err error),
+) []Speculation {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -575,8 +578,9 @@ func (s *Store) SpeculateBatch(fns []func(tx *Tx) error, check func(lines [][]by
 		if err == nil {
 			lines, err = s.encodeFrame(tx.pending)
 		}
+		last := false
 		if err == nil && check != nil {
-			err = check(lines)
+			last, err = check(lines)
 		}
 		if err != nil {
 			// Nobody will apply this one, so the functions after it must not see it.
@@ -587,7 +591,7 @@ func (s *Store) SpeculateBatch(fns []func(tx *Tx) error, check func(lines [][]by
 		}
 
 		results = append(results, Speculation{Lines: lines})
-		if s.watching(tx.pending) {
+		if last || s.watching(tx.pending) {
 			break
 		}
 	}

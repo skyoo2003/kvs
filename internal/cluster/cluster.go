@@ -48,6 +48,11 @@ const (
 	// past transportTimeout, so such an entry never arrives, and no write after it can overtake it.
 	maxEntry = 16 << 20
 
+	// maxMessage is how many bytes of entries a follower gets in one message, and about how many a batch
+	// comes to. Raft puts up to 64 entries in one message or one write to the disk, whatever their size, and
+	// that many large ones take longer than transportTimeout too.
+	maxMessage = 4 * maxEntry
+
 	// transportPool and transportTimeout are what Raft's own examples use.
 	transportPool    = 3
 	transportTimeout = 10 * time.Second
@@ -388,7 +393,7 @@ func (n *Node) propose(batch []*write) int {
 	for i, w := range batch {
 		fns[i] = w.run
 	}
-	speculations := n.store.SpeculateBatch(fns, checkSize)
+	speculations := n.store.SpeculateBatch(fns, sizeCheck())
 
 	futures := make([]raft.ApplyFuture, len(speculations))
 	for i, speculation := range speculations {
@@ -427,19 +432,25 @@ func (n *Node) propose(batch []*write) int {
 	return len(speculations)
 }
 
-// checkSize refuses a write whose entry would be over maxEntry. SpeculateBatch calls it, rather than propose
-// afterwards, so that the writes behind it in the batch are not worked out from one that never lands.
-func checkSize(lines [][]byte) error {
-	// What json.Marshal makes of lines: brackets, and each line in base64 with two quotes and a comma.
-	size := 1
-	for _, line := range lines {
-		size += base64.StdEncoding.EncodedLen(len(line)) + 3
-	}
-	if size > maxEntry {
-		return ErrWriteTooLarge
-	}
+// sizeCheck refuses a write whose entry would be over maxEntry, and ends the batch once its entries come to
+// maxMessage. SpeculateBatch calls it, rather than propose afterwards, so that the writes behind a refused
+// one are not worked out from a change that never lands.
+func sizeCheck() func(lines [][]byte) (last bool, err error) {
+	total := 0
 
-	return nil
+	return func(lines [][]byte) (bool, error) {
+		// What json.Marshal makes of lines: brackets, and each line in base64 with two quotes and a comma.
+		size := 1
+		for _, line := range lines {
+			size += base64.StdEncoding.EncodedLen(len(line)) + 3
+		}
+		if size > maxEntry {
+			return false, ErrWriteTooLarge
+		}
+		total += size
+
+		return total >= maxMessage, nil
+	}
 }
 
 // outcome waits for one proposed entry and says what became of it.

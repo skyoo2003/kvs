@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -491,15 +492,47 @@ func TestAWriteOverTheLimitIsRefusedByItself(t *testing.T) {
 	}
 }
 
-func TestCheckSizeMeasuresTheEntry(t *testing.T) {
+func TestSizeCheckMeasuresTheEntry(t *testing.T) {
 	for size := maxEntry/4*3 - 12; size < maxEntry/4*3; size++ {
 		lines := [][]byte{make([]byte, size), {}, []byte("x")}
 		entry, err := json.Marshal(lines)
 		if err != nil {
 			t.Fatalf("Marshal() error = %v", err)
 		}
-		if got, want := checkSize(lines) != nil, len(entry) > maxEntry; got != want {
-			t.Errorf("checkSize() refuses an entry of %d bytes = %v, want %v", len(entry), got, want)
+		_, err = sizeCheck()(lines)
+		if got, want := err != nil, len(entry) > maxEntry; got != want {
+			t.Errorf("sizeCheck() refuses an entry of %d bytes = %v, want %v", len(entry), got, want)
+		}
+	}
+}
+
+// The leader cannot write 64 large entries to its disk in good time, so they do not go in one batch.
+func TestLargeWritesEndTheirBatch(t *testing.T) {
+	lines, check := [][]byte{make([]byte, maxEntry/2)}, sizeCheck()
+	for i := 1; i <= 6; i++ {
+		// Base64 makes each two thirds of maxEntry.
+		if last, err := check(lines); last != (i == 6) || err != nil {
+			t.Errorf("write %d: sizeCheck() = %v, %v", i, last, err)
+		}
+	}
+}
+
+// A follower cannot take in 64 large entries before the leader gives up on it, so it gets a few at a time.
+func TestAMessageHoldsAFewLargeEntries(t *testing.T) {
+	entry := func(size int) *raft.Log { return &raft.Log{Data: make([]byte, size)} }
+	for name, tt := range map[string]struct {
+		entries []*raft.Log
+		want    int
+	}{
+		"none":              {nil, 0},
+		"small":             {slices.Repeat([]*raft.Log{entry(100)}, 64), 64},
+		"up to the limit":   {slices.Repeat([]*raft.Log{entry(maxEntry)}, 64), 4},
+		"one from long ago": {[]*raft.Log{entry(maxMessage + 1), entry(1)}, 1},
+	} {
+		request := &raft.AppendEntriesRequest{Entries: tt.entries}
+		shorten(request)
+		if len(request.Entries) != tt.want {
+			t.Errorf("%s: %d entries left, want %d", name, len(request.Entries), tt.want)
 		}
 	}
 }

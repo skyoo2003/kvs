@@ -239,8 +239,8 @@ gives the same answer:
 | HTTP | `413 Request Entity Too Large` |
 | gRPC | `INVALID_ARGUMENT` |
 
-The limit is for each write. Dozens of writes near it at the same moment can still stop the cluster from
-taking writes, so send large values a few at a time. A single node does not have this limit.
+Large writes that arrive together are passed on a few at a time, and other writes wait for them meanwhile.
+A single node does not have this limit.
 
 **Do not leave a cluster on mixed versions.** Each write now records the term its leader worked
 it out in, and a node skips one that was logged in a later term, because another leader may have
