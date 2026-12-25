@@ -47,6 +47,11 @@ const (
 	// The cost is that typing into a raw telnet session has to start within the window.
 	respHandshakeTimeout = 30 * time.Second
 
+	// respAcceptRetryMin and respAcceptRetryMax bound the wait before accepting again after an error
+	// that passes, such as running out of file descriptors. They are what net/http waits.
+	respAcceptRetryMin = 5 * time.Millisecond
+	respAcceptRetryMax = time.Second
+
 	// respPushDepth and respPushBytes bound one subscriber's backlog by both message count
 	// and memory, the way Redis bounds a client output buffer. A subscriber that exceeds
 	// either is disconnected, which is what keeps a publisher's cost independent of how
@@ -109,6 +114,7 @@ type RESPServer struct {
 	conns    map[*respConn]struct{}
 	listener net.Listener
 	closed   bool
+	done     chan struct{} // closed along with the server
 }
 
 // NewRESPServer creates a server backed by store, or by a fresh store when store is nil. An
@@ -123,16 +129,17 @@ func NewRESPServer(store *kvs.Store, password string) *RESPServer {
 		password: password,
 		broker:   newRESPBroker(),
 		conns:    make(map[*respConn]struct{}),
+		done:     make(chan struct{}),
 	}
 }
 
-// Serve accepts clients until listener is closed or Close is called. A graceful close
-// reports no error.
 // SetCluster tells this server which cluster it belongs to. Call it before serving.
 func (s *RESPServer) SetCluster(node clusterNode) {
 	s.cluster = node
 }
 
+// Serve accepts clients until listener is closed or Close is called. A graceful close
+// reports no error.
 func (s *RESPServer) Serve(listener net.Listener) error {
 	// Close has to reach the listener, or Accept below stays blocked after shutdown and keeps
 	// the port bound for the rest of the process's life.
@@ -140,15 +147,28 @@ func (s *RESPServer) Serve(listener net.Listener) error {
 		return nil
 	}
 
+	var retryIn time.Duration
 	for {
 		netConn, err := listener.Accept()
 		if err != nil {
 			if s.isClosed() {
 				return nil
 			}
+			if !acceptMayRecover(err) {
+				return fmt.Errorf("accept resp: %w", err)
+			}
 
-			return fmt.Errorf("accept resp: %w", err)
+			retryIn = min(max(2*retryIn, respAcceptRetryMin), respAcceptRetryMax)
+			log.Printf("resp: accept: %v; trying again in %s", err, retryIn)
+			select {
+			case <-s.done:
+				return nil
+			case <-time.After(retryIn):
+			}
+
+			continue
 		}
+		retryIn = 0
 
 		conn := s.newConn(netConn)
 		if s.isClosed() {
@@ -174,11 +194,23 @@ func (s *RESPServer) Serve(listener net.Listener) error {
 	}
 }
 
+// acceptMayRecover reports whether accepting can work again after err. Stopping the server over an error
+// that passes would let anyone who opens enough connections take the whole process down.
+func acceptMayRecover(err error) bool {
+	// net.Error has this method too, but deprecated. net/http and gRPC decide by it all the same.
+	var temporary interface{ Temporary() bool }
+
+	return errors.As(err, &temporary) && temporary.Temporary()
+}
+
 // Close stops accepting clients and drops the connections that are still open, which
 // unblocks their goroutines. It is safe to call more than once.
 func (s *RESPServer) Close() error {
 	s.mu.Lock()
-	s.closed = true
+	if !s.closed {
+		s.closed = true
+		close(s.done)
+	}
 	conns := slices.Collect(maps.Keys(s.conns))
 	clear(s.conns)
 	listener := s.listener
@@ -214,7 +246,6 @@ func (s *RESPServer) newConn(netConn net.Conn) *respConn {
 		server:  s,
 		netConn: netConn,
 		writer:  resp.NewWriter(netConn),
-		authed:  s.password == "",
 		pushes:  make(chan respPush, respPushDepth),
 		done:    make(chan struct{}),
 	}
@@ -222,6 +253,7 @@ func (s *RESPServer) newConn(netConn net.Conn) *respConn {
 	// the flush into the read path covers that for every case, including a pipelined batch
 	// whose last command arrives split across TCP segments.
 	conn.reader = resp.NewReader(flushBeforeRead{conn: conn})
+	conn.setAuthed(s.password == "")
 
 	return conn
 }
@@ -627,6 +659,18 @@ func (c *respConn) unknownSubcommand(container string, args [][]byte) error {
 		"ERR Unknown subcommand or wrong number of arguments for '%s'. Try %s HELP.",
 		sub, strings.ToUpper(container),
 	))
+}
+
+// setAuthed records whether the client may use the server, and with it how much one command may carry.
+// Commands are read whole before anything looks at them, so a client that has yet to authenticate could
+// otherwise fill the memory of a server it has no password for.
+func (c *respConn) setAuthed(authed bool) {
+	c.authed = authed
+	if authed {
+		c.reader.SetLimits(resp.DefaultLimits)
+	} else {
+		c.reader.SetLimits(resp.UnauthenticatedLimits)
+	}
 }
 
 // checkPassword compares a client credential in constant time, so that a wrong guess does

@@ -40,6 +40,11 @@ answering reads of what is known to be on disk.
 was cut short stops being read there, kvs says how many bytes it dropped, and startup rewrites
 the file without them.
 
+**A damaged log is kept.** kvs also stops reading at a record that a failing disk has damaged, and the
+records after it may have been acknowledged. So before it rewrites a log it could not read to the end,
+it keeps the original in the same directory as `kvs.log.damaged-<time>` and logs that name. Delete the
+file once you have what you need from it.
+
 **The log is compacted at startup and while running.** kvs rewrites it from the live keyspace every
 time it starts, and again whenever the log reaches 64 MiB and twice the size the last rewrite left it
 at. Reads and writes carry on meanwhile. The old log stays in charge until the new one is complete, so
@@ -55,6 +60,10 @@ write**. That last figure is this workload's, not yours: a record carries the ke
 encoded value, so your own average record is what scales it. The shape is what carries over —
 the log grows with writes, not with time and not with how much data you are keeping. Memory
 settled over the same four hours, 1.11MB to 1.22MB.
+
+**One process at a time uses a data directory.** kvs locks the `lock` file in `--data-dir` while it runs,
+and a second kvs started on the same directory refuses to start. The lock ends with the process, even
+one that was killed, so there is nothing to clean up.
 
 **One node means one disk.** Durability is not availability: a lost disk is lost data, and a
 stopped process is a stopped service. That is what clustering is for.

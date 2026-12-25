@@ -24,6 +24,10 @@ const (
 	// MaxArrayLength caps how many arguments a single command may carry.
 	MaxArrayLength = 1024 * 1024
 
+	// MaxCommandLength caps all the arguments of one command together, so that the two limits above do
+	// not multiply. It is the Redis client-query-buffer-limit default.
+	MaxCommandLength = 1024 * 1024 * 1024
+
 	// readerBufferSize bounds inline commands and type headers. Bulk payloads are read
 	// straight into their own buffer, so they are not limited by this.
 	readerBufferSize = 64 * 1024
@@ -42,14 +46,36 @@ const (
 // then close the connection, because the stream can no longer be resynchronized.
 var ErrProtocol = errors.New("protocol error")
 
-// Reader reads client commands from a stream.
-type Reader struct {
-	br *bufio.Reader
+// Limits bounds one command. Reading stops at the header that announces more than they allow, before
+// any of it is held in memory.
+type Limits struct {
+	Args    int // arguments, the command name included
+	Bulk    int // bytes in one argument
+	Command int // bytes in all of them
 }
 
-// NewReader wraps r with the buffering that ReadCommand needs.
+// UnauthenticatedLimits are for a client that has yet to show it may use the server. They are what Redis
+// allows one, and leave room for the longest HELLO.
+var UnauthenticatedLimits = Limits{Args: 10, Bulk: 16 * 1024, Command: 10 * 16 * 1024}
+
+// DefaultLimits are for everybody else.
+var DefaultLimits = Limits{Args: MaxArrayLength, Bulk: MaxBulkLength, Command: MaxCommandLength}
+
+// Reader reads client commands from a stream.
+type Reader struct {
+	br     *bufio.Reader
+	limits Limits
+}
+
+// NewReader wraps r with the buffering that ReadCommand needs, under DefaultLimits.
 func NewReader(r io.Reader) *Reader {
-	return &Reader{br: bufio.NewReaderSize(r, readerBufferSize)}
+	return &Reader{br: bufio.NewReaderSize(r, readerBufferSize), limits: DefaultLimits}
+}
+
+// SetLimits changes what the commands after the current one may carry. An inline command has no limits
+// but the read buffer, which is smaller than any of these.
+func (r *Reader) SetLimits(limits Limits) {
+	r.limits = limits
 }
 
 // ReadCommand reads the next command as its raw argument list. It accepts both the array
@@ -72,18 +98,20 @@ func (r *Reader) ReadCommand() ([][]byte, error) {
 	if count <= 0 {
 		return nil, nil
 	}
-	if count > MaxArrayLength {
+	if count > r.limits.Args {
 		return nil, fmt.Errorf("%w: invalid multibulk length", ErrProtocol)
 	}
 
+	left := r.limits.Command
 	args := make([][]byte, 0, min(count, argPrealloc))
 	for range count {
 		var arg []byte
-		arg, err = r.readBulk()
+		arg, err = r.readBulk(left)
 		if err != nil {
 			return nil, err
 		}
 
+		left -= len(arg)
 		args = append(args, arg)
 	}
 
@@ -114,7 +142,8 @@ func (r *Reader) readLine() ([]byte, error) {
 	return line, nil
 }
 
-func (r *Reader) readBulk() ([]byte, error) {
+// readBulk reads one argument of at most left bytes.
+func (r *Reader) readBulk(left int) ([]byte, error) {
 	line, err := r.readLine()
 	if err != nil {
 		return nil, err
@@ -127,8 +156,11 @@ func (r *Reader) readBulk() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if length < 0 || length > MaxBulkLength {
+	if length < 0 || length > r.limits.Bulk {
 		return nil, fmt.Errorf("%w: invalid bulk length", ErrProtocol)
+	}
+	if length > left {
+		return nil, fmt.Errorf("%w: too big command", ErrProtocol)
 	}
 
 	payload, err := r.readPayload(length + len(crlf))
