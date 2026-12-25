@@ -57,6 +57,9 @@ resp_addr: ":6379"
 resp_password: "s3cret"
 ```
 
+This password covers the Redis API only. HTTP and gRPC serve the same data and stay open until you set
+[`http_grpc_password`](../http-api/#authentication) too.
+
 Until a client has authenticated, one command may carry at most 10 arguments of 16 KiB each, as in
 Redis, and anything larger is a protocol error that closes the connection. So a client without the
 password cannot fill the server's memory.
