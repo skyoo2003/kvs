@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Every cluster has an id, and its nodes refuse others. A first node that lost its disk used to start a new cluster on its old address, and the two histories mixed without an error.'
+time: 2026-12-25T13:04:00.000000+09:00
+custom:
+  Issue: "318"

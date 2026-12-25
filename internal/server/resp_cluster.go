@@ -14,8 +14,9 @@ import (
 
 const (
 	// respCmdJoin asks the node it is sent to, which has to be the leader, to admit another
-	// node: KVS.JOIN <node-id> <raft-addr>. Reusing the RESP listener means no second port and
-	// no second way to authenticate.
+	// node: KVS.JOIN <node-id> <raft-addr> [<cluster-id>]. Reusing the RESP listener means no second
+	// port and no second way to authenticate. A node that is in a cluster already names it, so that it is
+	// not let into another one.
 	respCmdJoin = "KVS.JOIN"
 
 	// respCmdLeave asks the leader to drop a node that is not coming back: KVS.LEAVE <node-id>.
@@ -30,7 +31,7 @@ const (
 // taking the concrete type keeps the RESP server testable without standing up consensus, and
 // keeps the dependency pointing one way.
 type clusterNode interface {
-	Join(id, addr string) error
+	Join(id, addr, cluster string) error
 	Leave(id string) error
 	LeaderID() string
 	IsLeader() bool
@@ -39,14 +40,19 @@ type clusterNode interface {
 
 func respClusterCommands() map[string]respCommand {
 	return map[string]respCommand{
-		respCmdJoin:  {run: (*respConn).cmdJoin, minArgs: 3, maxArgs: 3},
+		respCmdJoin:  {run: (*respConn).cmdJoin, minArgs: 3, maxArgs: 4},
 		respCmdLeave: {run: (*respConn).cmdLeave, minArgs: 2, maxArgs: 2},
 	}
 }
 
 func (c *respConn) cmdJoin(args [][]byte) error {
+	cluster := ""
+	if len(args) == 4 {
+		cluster = string(args[3])
+	}
+
 	return c.changeMembership(func(node clusterNode) error {
-		return node.Join(string(args[1]), string(args[2]))
+		return node.Join(string(args[1]), string(args[2]), cluster)
 	})
 }
 
@@ -127,9 +133,10 @@ func movedTo(err error) string {
 // Like everything else here that reaches for another node at startup, failing to get in is a log
 // line rather than a failed boot: the process still answers, and the cluster is something it
 // keeps trying to reach.
-func joinCluster(ctx context.Context, addr, password, nodeID, raftAddr string) {
+func joinCluster(ctx context.Context, addr, password, nodeID, raftAddr string, clusterID func() string) {
 	for {
-		err := requestJoin(ctx, addr, password, nodeID, raftAddr)
+		// Asked for each time, because the node may learn it while it waits.
+		err := requestJoin(ctx, addr, password, nodeID, raftAddr, clusterID())
 		if err == nil {
 			log.Printf("kvs: joined the cluster at %s as %s", addr, nodeID)
 
@@ -149,7 +156,7 @@ func joinCluster(ctx context.Context, addr, password, nodeID, raftAddr string) {
 	}
 }
 
-func requestJoin(ctx context.Context, addr, password, nodeID, raftAddr string) error {
+func requestJoin(ctx context.Context, addr, password, nodeID, raftAddr, clusterID string) error {
 	var dialer net.Dialer
 
 	conn, err := dialer.DialContext(ctx, "tcp", addr)
@@ -169,7 +176,12 @@ func requestJoin(ctx context.Context, addr, password, nodeID, raftAddr string) e
 		}
 	}
 
-	if err := peer.send(respCmdJoin, nodeID, raftAddr); err != nil {
+	args := []string{nodeID, raftAddr}
+	// Left out when there is none, which is also what a node from before cluster ids expects.
+	if clusterID != "" {
+		args = append(args, clusterID)
+	}
+	if err := peer.send(respCmdJoin, args...); err != nil {
 		return err
 	}
 

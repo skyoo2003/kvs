@@ -160,7 +160,8 @@ after seeing that code. `EVAL` caches on the way through, so that fallback needs
 `KVS.JOIN <node-id> <raft-addr>` asks the node it is sent to, which has to be the leader, to
 admit another node as a voting member. `kvs serve --join` sends it for you; it is on the RESP
 listener rather than a port of its own so that joining authenticates the same way everything
-else does.
+else does. A node that is in a cluster already adds that cluster's id as a third argument, and is
+refused by any other cluster.
 
 `KVS.LEAVE <node-id>` asks the leader to drop a member, and answers an error for an id that is not
 in the cluster or is the leader's own. See

@@ -148,7 +148,7 @@ func startCluster(ctx context.Context, cfg Config, store *kvs.Store) (*cluster.N
 	}
 
 	if cfg.JoinAddr != "" {
-		go joinCluster(ctx, cfg.JoinAddr, cfg.RESPPassword, cfg.NodeID, cfg.RaftAddr)
+		go joinCluster(ctx, cfg.JoinAddr, cfg.RESPPassword, cfg.NodeID, cfg.RaftAddr, node.ClusterID)
 	}
 
 	return node, nil
