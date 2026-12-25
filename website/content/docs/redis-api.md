@@ -90,6 +90,8 @@ docker run -p 6379:6379 -e KVS_RESP_ADDR=:6379 -e KVS_RESP_PASSWORD=s3cret \
 `COPY` `DBSIZE` `DEL` `EXISTS` `EXPIRE` `EXPIREAT` `FLUSHALL` `FLUSHDB` `KEYS` `PERSIST`
 `PEXPIRE` `PEXPIREAT` `PTTL` `RANDOMKEY` `RENAME` `RENAMENX` `SCAN` `TTL` `TYPE` `UNLINK`
 
+`EXPIRE`, `PEXPIRE`, `EXPIREAT`, and `PEXPIREAT` accept `NX`, `XX`, `GT`, and `LT`.
+
 ### Hashes
 
 `HDEL` `HEXISTS` `HGET` `HGETALL` `HINCRBY` `HINCRBYFLOAT` `HKEYS` `HLEN` `HMGET` `HSCAN`
@@ -284,7 +286,7 @@ is written as part of each write and compacted at startup and as it grows.
 `SCRIPT KILL` and the `_RO` script variants are absent too, as is the `cmsgpack` library inside
 a script.
 
-`ZADD` with `INCR` and the `NX`, `XX`, `GT`, and `LT` options on `EXPIRE` are also absent, as is
+`ZADD` with `INCR` is also absent, as is
 `LIMIT` on `ZRANGEBYSCORE` and `ZREVRANGEBYSCORE`. `ZRANGE` takes positions only, so its
 `BYSCORE`, `BYLEX`, and `REV` forms are absent too; `ZRANGEBYSCORE` and `ZREVRANGE` cover them.
 Anything unimplemented answers with an error, so a client discovers it rather than getting a

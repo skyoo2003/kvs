@@ -34,9 +34,9 @@ func parseZAddOptions(args [][]byte) (respZAddOptions, int, error) {
 			opts.xx = true
 		case "CH":
 			opts.changed = true
-		case "GT":
+		case respOptGT:
 			opts.greater = true
-		case "LT":
+		case respOptLT:
 			opts.less = true
 		case respCmdIncr:
 			return opts, 0, errRESPNoIncrOption
