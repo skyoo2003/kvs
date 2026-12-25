@@ -74,6 +74,13 @@ one that was killed, so there is nothing to clean up.
 **One node means one disk.** Durability is not availability: a lost disk is lost data, and a
 stopped process is a stopped service. That is what clustering is for.
 
+### Moving between one node and a cluster
+
+A single node keeps its data in `kvs.log`, and a node in a cluster keeps it in `raft`. Neither reads the
+other's, so kvs refuses to start with `--raft-addr` on a directory that holds only `kvs.log`, or without
+it on one that holds only `raft`. It would otherwise come up empty, as if the data were gone. To move the
+data, start the new node or cluster on an empty directory and copy the keys over with a client.
+
 ## Clustering
 
 `--raft-addr` puts a node in a [Raft](https://raft.github.io/) cluster. Writes go to whoever is

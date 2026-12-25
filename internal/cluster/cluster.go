@@ -122,7 +122,7 @@ type Node struct {
 func Start(cfg Config, store *kvs.Store) (*Node, error) {
 	// A clustered node never goes through kvs.Open, so the format check has to happen here too
 	// or the Raft store would be handed a directory nobody vouched for.
-	if err := datadir.Ensure(cfg.DataDir); err != nil {
+	if err := datadir.EnsureMode(cfg.DataDir, datadir.RaftName); err != nil {
 		return nil, err
 	}
 
@@ -150,7 +150,7 @@ func Start(cfg Config, store *kvs.Store) (*Node, error) {
 		return nil, fmt.Errorf("open raft snapshots: %w", err)
 	}
 
-	logs, err := raftboltdb.NewBoltStore(filepath.Join(dir, "raft.db"))
+	logs, err := raftboltdb.NewBoltStore(filepath.Join(dir, datadir.RaftLogName))
 	if err != nil {
 		_ = inner.Close()
 

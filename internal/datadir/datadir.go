@@ -39,6 +39,10 @@ const (
 	// one, so they live here rather than being spelled out wherever each is opened.
 	LogName  = "kvs.log"
 	RaftName = "raft"
+
+	// RaftLogName is the file in RaftName that holds the log. The directory alone says little, because a
+	// node that fails to start may leave it behind empty.
+	RaftLogName = "raft.db"
 )
 
 // ErrFormat is what every refusal to open a data directory matches. Use errors.As with
@@ -129,6 +133,32 @@ func Ensure(dir string) error {
 	}
 
 	return nil
+}
+
+// EnsureMode is Ensure for a node that keeps its data in one of LogName and RaftName. It refuses a directory
+// that only has the other, because the node would start empty beside data that is still there. With both,
+// somebody has switched already, and mine is what they went on with.
+func EnsureMode(dir, mine string) error {
+	single, clustered := exists(filepath.Join(dir, LogName)), exists(filepath.Join(dir, RaftName, RaftLogName))
+
+	other, was, now, refuse := LogName, "a single node", "in a cluster", single && !clustered
+	if mine == LogName {
+		other, was, now, refuse = RaftName, "a cluster", "as a single node", clustered && !single
+	}
+	if refuse {
+		return fmt.Errorf("%s holds the data of %s in %s, and starting %s would leave it out and begin empty: "+
+			"start kvs the way it ran before, or move %s out of the directory to begin empty",
+			dir, was, other, now, other)
+	}
+
+	return Ensure(dir)
+}
+
+// exists reports whether there is anything at path. What cannot be looked at counts as there.
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 // maxFormatBytes is more room than a version number will ever need and less than is worth
