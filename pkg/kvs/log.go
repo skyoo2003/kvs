@@ -619,9 +619,9 @@ func (l *appendLog) switchTo(next *os.File) error {
 		last = [][]byte{tail, nil}
 	}
 	err := appendAndSync(next, last...)
-	renamed, size := false, int64(0)
+	lost, size := false, int64(0)
 	if err == nil {
-		renamed, size, err = l.replaceFile(next)
+		lost, size, err = l.replaceFile(next)
 	}
 
 	l.mu.Lock()
@@ -632,7 +632,7 @@ func (l *appendLog) switchTo(next *os.File) error {
 	case err == nil:
 		l.synced.Store(upTo)
 		l.size, l.base = size, size
-	case renamed:
+	case lost:
 		l.failLocked(err)
 	default:
 		// The old file is still the log, and has yet to get these.
@@ -643,8 +643,8 @@ func (l *appendLog) switchTo(next *os.File) error {
 }
 
 // replaceFile renames next over the log and reopens it for appending, reporting how long it is. The
-// caller has set flushing, so the file is its own.
-func (l *appendLog) replaceFile(next *os.File) (renamed bool, size int64, err error) {
+// caller has set flushing, so the file is its own. Unless lost is set, an error leaves the old log open.
+func (l *appendLog) replaceFile(next *os.File) (lost bool, size int64, err error) {
 	info, err := next.Stat()
 	if err != nil {
 		return false, 0, fmt.Errorf("measure log: %w", err)
@@ -652,26 +652,32 @@ func (l *appendLog) replaceFile(next *os.File) (renamed bool, size int64, err er
 	if err = next.Close(); err != nil {
 		return false, 0, fmt.Errorf("close log: %w", err)
 	}
-	if err = os.Rename(next.Name(), l.path); err != nil {
-		return false, 0, fmt.Errorf("replace log: %w", err)
-	}
 
-	// The rename itself has to reach the disk, or a crash can leave the directory naming
-	// neither the old file nor the new one.
-	if syncErr := datadir.SyncDir(filepath.Dir(l.path)); syncErr != nil {
-		return true, 0, syncErr
-	}
+	// Before the rename, because Windows does not replace a file that is open.
 	if err = l.file.Close(); err != nil {
 		return true, 0, fmt.Errorf("close log: %w", err)
 	}
 
+	renameErr := os.Rename(next.Name(), l.path)
+	if renameErr == nil {
+		// The rename itself has to reach the disk, or a crash can leave the directory naming
+		// neither the old file nor the new one.
+		if err = datadir.SyncDir(filepath.Dir(l.path)); err != nil {
+			return true, 0, err
+		}
+	}
+
 	file, err := os.OpenFile(l.path, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return true, 0, fmt.Errorf("reopen log: %w", err)
+		return true, 0, fmt.Errorf("reopen log: %w", errors.Join(renameErr, err))
 	}
 	l.file = file
 
-	return true, info.Size(), nil
+	if renameErr != nil {
+		return false, 0, fmt.Errorf("replace log: %w", renameErr)
+	}
+
+	return false, info.Size(), nil
 }
 
 // close flushes what is still buffered and lets the file go. Nothing may be enqueued once it starts.
