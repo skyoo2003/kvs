@@ -67,6 +67,10 @@ encoded value, so your own average record is what scales it. The shape is what c
 the log grows with writes, not with time and not with how much data you are keeping. Memory
 settled over the same four hours, 1.11MB to 1.22MB.
 
+**One process at a time uses a data directory.** kvs locks the `lock` file in `--data-dir` while it runs,
+and a second kvs started on the same directory refuses to start. The lock ends with the process, even
+one that was killed, so there is nothing to clean up.
+
 **One node means one disk.** Durability is not availability: a lost disk is lost data, and a
 stopped process is a stopped service. That is what clustering is for.
 

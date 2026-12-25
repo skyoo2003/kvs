@@ -186,6 +186,7 @@ type logFile interface {
 // buffered so far, on behalf of everyone else waiting.
 type appendLog struct {
 	path string
+	lock io.Closer // keeps every other process out of the directory
 
 	// mu guards everything below except file, which belongs to whoever set flushing.
 	mu   sync.Mutex
@@ -675,6 +676,9 @@ func (l *appendLog) replaceFile(next *os.File) (renamed bool, size int64, err er
 
 // close flushes what is still buffered and lets the file go. Nothing may be enqueued once it starts.
 func (l *appendLog) close() error {
+	// Last, once nothing here touches the directory any more.
+	defer func() { _ = l.lock.Close() }()
+
 	l.mu.Lock()
 	l.closing = true
 	for l.compacting {
