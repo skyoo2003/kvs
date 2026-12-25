@@ -90,8 +90,8 @@ func reportGrowth(t *testing.T, dir string, writes int, elapsed time.Duration, c
 }
 
 // assertHeapSettled is the only assertion here. The log is expected to grow; the keyspace is
-// not, so what holds it has to settle. Half again is the loosest reading that still catches
-// something holding on to every write.
+// not, so what holds it has to settle. The heap is well under 1 MiB, so a ratio would fail on a
+// few buffers. Holding on to every write costs more than this limit within minutes.
 func assertHeapSettled(t *testing.T, warmup, final uint64) {
 	t.Helper()
 
@@ -105,7 +105,7 @@ func assertHeapSettled(t *testing.T, warmup, final uint64) {
 
 	t.Logf("heap retained: %d bytes once settled, %d bytes at the end", warmup, final)
 
-	if limit := warmup + warmup/2; final > limit {
+	if limit := warmup + 1<<20; final > limit {
 		t.Errorf("heap retained went from %d to %d bytes, want at most %d", warmup, final, limit)
 	}
 }
