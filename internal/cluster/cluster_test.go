@@ -886,6 +886,32 @@ func (n *testNode) putMany(t testing.TB, prefix string, count int) {
 	}
 }
 
+// What an operator needs when a node is gone: who the members are, and how far each has come.
+func TestStatusShowsMembersAndALaggingNode(t *testing.T) {
+	nodes := startCluster(t, 3)
+	leader := waitForLeader(t, nodes)
+	follower := without(nodes, leader)[0]
+
+	follower.stop(t)
+	leader.putMany(t, "k", 5)
+	status := leader.node.Status()
+	for _, n := range nodes {
+		if !slices.Contains(status.Members, Member{ID: n.id, RaftAddr: n.raftAddr}) {
+			t.Errorf("Members = %v, want %s at %s among them", status.Members, n.id, n.raftAddr)
+		}
+	}
+
+	follower.restart(t)
+	if got := follower.node.Status(); got.Applied >= status.Commit || !got.LastContact.IsZero() {
+		t.Errorf("Status() just after the start = %+v, want it behind %d and without contact", got, status.Commit)
+	}
+	eventually(t, follower.id+" to catch up", func() bool {
+		got := follower.node.Status()
+
+		return got.Commit >= status.Commit && got.Applied >= status.Commit && !got.LastContact.IsZero()
+	})
+}
+
 func waitForLeader(t testing.TB, nodes []*testNode) *testNode {
 	t.Helper()
 
@@ -1025,8 +1051,8 @@ func TestLeaveStopsCountingADeadNode(t *testing.T) {
 	if err := leader.node.Join(replacement.id, replacement.raftAddr, ""); err != nil {
 		t.Fatalf("Join() error = %v", err)
 	}
-	if got := leader.node.Peers(); got != 2 {
-		t.Fatalf("Peers() = %d, want 2", got)
+	if got := len(leader.node.Status().Members); got != 3 {
+		t.Fatalf("%d members, want 3", got)
 	}
 
 	others[1].stop(t)
@@ -1133,7 +1159,7 @@ func TestLeaveRefusals(t *testing.T) {
 	if err := follower.node.Leave(leader.id); !errors.Is(err, kvs.ErrNotLeader) {
 		t.Errorf("Leave() on a follower error = %v, want ErrNotLeader", err)
 	}
-	if got := leader.node.Peers(); got != 1 {
-		t.Errorf("Peers() = %d after the refusals, want 1", got)
+	if got := len(leader.node.Status().Members); got != 2 {
+		t.Errorf("%d members after the refusals, want 2", got)
 	}
 }

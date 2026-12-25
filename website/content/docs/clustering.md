@@ -331,7 +331,8 @@ node, or use the keyspace.
 
 **`INFO` names the leader; `redis_mode` does not.** A follower reports `role:slave` with
 `master_host` and `master_port`, and the leader reports `role:master` with the others counted in
-`connected_slaves`, so a client can find where writes go by asking rather than by being refused.
+`connected_slaves`, so a client can find where writes go by asking rather than by being refused. Every node
+also lists the members and [how far it has come](../redis-api/).
 `redis_mode` stays `standalone` and `cluster_enabled` stays `0` on every node: those name the
 protocol, and kvs is not Redis Cluster — there are no hash slots to ask about.
 

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/skyoo2003/kvs/internal/cluster"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
 
@@ -35,7 +36,7 @@ type clusterNode interface {
 	Leave(id string) error
 	LeaderID() string
 	IsLeader() bool
-	Peers() int
+	Status() cluster.Status
 }
 
 func respClusterCommands() map[string]respCommand {
@@ -46,13 +47,13 @@ func respClusterCommands() map[string]respCommand {
 }
 
 func (c *respConn) cmdJoin(args [][]byte) error {
-	cluster := ""
+	clusterID := ""
 	if len(args) == 4 {
-		cluster = string(args[3])
+		clusterID = string(args[3])
 	}
 
 	return c.changeMembership(func(node clusterNode) error {
-		return node.Join(string(args[1]), string(args[2]), cluster)
+		return node.Join(string(args[1]), string(args[2]), clusterID)
 	})
 }
 
@@ -94,17 +95,19 @@ func (s *RESPServer) replicationRole() string {
 // takes writes, and who does if it does not — so they are answered rather than left at the
 // standalone defaults, which would tell a follower's client it was talking to the primary.
 //
-// master_link_status is deliberately absent: kvs does not track how far behind a follower is, and
-// a field invented to look complete is the thing this reporting exists to avoid.
+// The fields Redis has no name for are the members, by the id KVS.LEAVE takes, and how far this node has come.
+// master_link_status is deliberately absent: a follower knows when it last heard from the leader, but not
+// how much it has missed since.
 func (s *RESPServer) replicationInfo() []string {
 	lines := []string{"# Replication", "role:" + s.replicationRole()}
+	if s.cluster == nil {
+		return append(lines, "connected_slaves:0")
+	}
 
-	switch {
-	case s.cluster == nil:
-		lines = append(lines, "connected_slaves:0")
-	case s.cluster.IsLeader():
-		lines = append(lines, "connected_slaves:"+strconv.Itoa(s.cluster.Peers()))
-	default:
+	status := s.cluster.Status()
+	if s.cluster.IsLeader() {
+		lines = append(lines, "connected_slaves:"+strconv.Itoa(max(len(status.Members)-1, 0)))
+	} else {
 		// A follower has no followers of its own; kvs does not chain them.
 		lines = append(lines, "connected_slaves:0")
 		// Only when the leader is named by address, which is the convention but not a rule: a
@@ -112,6 +115,19 @@ func (s *RESPServer) replicationInfo() []string {
 		if host, port, err := net.SplitHostPort(s.cluster.LeaderID()); err == nil {
 			lines = append(lines, "master_host:"+host, "master_port:"+port)
 		}
+		// Redis answers -1 too when there has been no contact.
+		seconds := -1
+		if !status.LastContact.IsZero() {
+			seconds = int(time.Since(status.LastContact).Seconds())
+		}
+		lines = append(lines, "master_last_io_seconds_ago:"+strconv.Itoa(seconds))
+	}
+
+	lines = append(lines,
+		"raft_commit_index:"+strconv.FormatUint(status.Commit, 10),
+		"raft_applied_index:"+strconv.FormatUint(status.Applied, 10))
+	for i, member := range status.Members {
+		lines = append(lines, fmt.Sprintf("member%d:id=%s,raft_addr=%s", i, member.ID, member.RaftAddr))
 	}
 
 	return lines

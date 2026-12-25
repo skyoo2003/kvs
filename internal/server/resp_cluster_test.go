@@ -5,7 +5,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/skyoo2003/kvs/internal/cluster"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
 
@@ -14,7 +16,7 @@ import (
 type fakeCluster struct {
 	leader   bool
 	leaderID string
-	peers    int
+	status   cluster.Status
 	err      error
 }
 
@@ -22,11 +24,15 @@ func (f *fakeCluster) Join(_, _, _ string) error { return f.err }
 func (f *fakeCluster) Leave(string) error        { return f.err }
 func (f *fakeCluster) LeaderID() string          { return f.leaderID }
 func (f *fakeCluster) IsLeader() bool            { return f.leader }
-func (f *fakeCluster) Peers() int                { return f.peers }
+func (f *fakeCluster) Status() cluster.Status    { return f.status }
 
 // A node answering INFO has to say which node it actually is. The standalone defaults told a
 // follower's client it was talking to the one that takes writes.
 func TestReplicationInfoReportsWhatThisNodeIs(t *testing.T) {
+	status := cluster.Status{
+		Members: []cluster.Member{{ID: "a", RaftAddr: "127.0.0.1:1"}, {ID: "b", RaftAddr: "127.0.0.1:2"}, {ID: "c"}},
+		Commit:  9, Applied: 7, LastContact: time.Now().Add(-90 * time.Second),
+	}
 	tests := []struct {
 		name    string
 		cluster clusterNode
@@ -36,22 +42,26 @@ func TestReplicationInfoReportsWhatThisNodeIs(t *testing.T) {
 		{
 			name:   "outside a cluster nothing has changed",
 			want:   []string{"role:" + respRoleMaster, "connected_slaves:0"},
-			absent: []string{"master_host:"},
+			absent: []string{"master_host:", "raft_", "member"},
 		},
 		{
 			name:    "a leader counts the others",
-			cluster: &fakeCluster{leader: true, leaderID: "127.0.0.1:6381", peers: 2},
-			want:    []string{"role:" + respRoleMaster, "connected_slaves:2"},
-			absent:  []string{"master_host:"},
+			cluster: &fakeCluster{leader: true, leaderID: "127.0.0.1:6381", status: status},
+			want:    []string{"role:" + respRoleMaster, "connected_slaves:2", "member1:id=b,raft_addr=127.0.0.1:2"},
+			absent:  []string{"master_"},
 		},
 		{
 			name:    "a follower names the leader",
-			cluster: &fakeCluster{leaderID: "127.0.0.1:6381", peers: 2},
+			cluster: &fakeCluster{leaderID: "127.0.0.1:6381", status: status},
 			want: []string{
 				"role:" + respRoleSlave,
 				"connected_slaves:0",
 				"master_host:127.0.0.1",
 				"master_port:6381",
+				"master_last_io_seconds_ago:90",
+				"raft_commit_index:9",
+				"raft_applied_index:7",
+				"member0:id=a,raft_addr=127.0.0.1:1",
 			},
 		},
 		{
@@ -64,7 +74,7 @@ func TestReplicationInfoReportsWhatThisNodeIs(t *testing.T) {
 		{
 			name:    "during an election there is no leader to name",
 			cluster: &fakeCluster{},
-			want:    []string{"role:" + respRoleSlave},
+			want:    []string{"role:" + respRoleSlave, "master_last_io_seconds_ago:-1"},
 			absent:  []string{"master_host:"},
 		},
 	}

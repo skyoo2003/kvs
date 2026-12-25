@@ -532,6 +532,15 @@ func (c *respConn) cmdInfo(_ [][]byte) error {
 		// Redis's field for it. Without it the empty section below would read as an empty keyspace.
 		lines = append(lines, "# Persistence", "loading:1", "")
 	}
+	// A write that changes nothing is refused like any other once the log has failed. A cluster logs through
+	// Raft, where such a write would be a round trip and a leader whose log fails steps down.
+	if c.server.cluster == nil {
+		lastWrite := "ok"
+		if c.write(func(*kvs.Tx) error { return nil }) != nil {
+			lastWrite = "err"
+		}
+		lines = append(lines, "# Persistence", "aof_last_write_status:"+lastWrite, "")
+	}
 	lines = append(lines, "# Keyspace")
 	if keyCount > 0 {
 		lines = append(lines, fmt.Sprintf("db0:keys=%d,expires=%d,avg_ttl=0", keyCount, expiring))
