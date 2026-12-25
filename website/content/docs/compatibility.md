@@ -103,25 +103,34 @@ that happens the release notes say so explicitly, in those words.
 
 ## Trust boundary
 
-**kvs has no authorization and no TLS, and only one of its three listeners can ask who you
-are.** Set `resp_password` in the config file or `KVS_RESP_PASSWORD` in the environment — there
-is deliberately no flag, because a flag puts the password in the process list — and the RESP
-listener requires `AUTH` before it answers anything, cluster joins included, since `--join` goes
-through that listener rather than a second port with its own credentials. HTTP and gRPC have
-nothing of the kind: anyone who can open a connection to either can read, change, and delete
-everything in the keyspace, and no listener encrypts anything, so a RESP password crosses the
-wire in the clear.
+**kvs has no authorization and no TLS, and by default none of its listeners asks who you are.** Two
+passwords change that, each for its own listeners. Both come from the config file or the environment;
+there is deliberately no flag, because a flag puts the password in the process list.
+
+- `resp_password`, or `KVS_RESP_PASSWORD`, makes the RESP listener require `AUTH` before it answers
+  anything, cluster joins included, since `--join` goes through that listener rather than a second port
+  with its own credentials.
+- `http_grpc_password`, or `KVS_HTTP_GRPC_PASSWORD`, makes HTTP and gRPC require the password as a
+  [bearer token](../http-api/#authentication). Only `/healthz`, `/readyz` and the gRPC health service
+  answer without it.
+
+**`resp_password` does not cover HTTP and gRPC.** All three serve the same data, so with only that one
+set, anyone who can open a connection to the other two can read, change, and delete everything in the
+keyspace. kvs logs a warning at startup when that is so and either listens beyond loopback.
+
+No listener encrypts anything, so both passwords and all data cross the network in the clear. Where
+someone could listen in, put a proxy that speaks TLS in front.
 
 A node in a cluster has a fourth port, `--raft-addr`, for the other nodes. It has no password and no
-encryption either, and `resp_password` does not protect it. Anyone who reaches it can change everything
+encryption either, and neither password protects it. Anyone who reaches it can change everything
 in the cluster, so only the nodes should.
 
 The defaults reflect that unevenly, and it is worth knowing which is which:
 
 | Listener | Default | Reachable from | Can require a password |
 |---|---|---|---|
-| HTTP | `:3456` | every interface | No |
-| gRPC | `:3457` | every interface | No |
+| HTTP | `:3456` | every interface | Yes, with `http_grpc_password` |
+| gRPC | `:3457` | every interface | Yes, with `http_grpc_password` |
 | RESP | `127.0.0.1:6379` | loopback only | Yes, with `resp_password` |
 
 RESP defaults to loopback because port 6379 is scanned continuously across the public
@@ -130,9 +139,6 @@ address is exposed on two ports.
 
 Run kvs on a network you trust, or put something that authenticates in front of it. Do not put
 a listener on a public address.
-
-This is a description of v1, not a permanent position. Giving the other two listeners the same
-option adds to the promise rather than breaking it, so it can arrive in a `v1.x` release.
 
 ## Further Reading
 

@@ -1,0 +1,5 @@
+kind: Documentation
+body: 'The documentation names the settings that some Redis clients need, and says how to back up a single node while it runs.'
+time: 2026-12-25T21:40:00.000000+09:00
+custom:
+  Issue: "329"

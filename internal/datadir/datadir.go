@@ -251,8 +251,7 @@ func writeAndSync(file *os.File, text string) error {
 // directory naming neither the old file nor the new one. It lives here because the directory is
 // this package's business, and two copies would be two places to fix.
 func SyncDir(dir string) error {
-	//nolint:gosec // The path is the data directory the operator named; that is the feature.
-	handle, err := os.Open(dir)
+	handle, err := openDirToSync(dir)
 	if err != nil {
 		return fmt.Errorf("open data dir: %w", err)
 	}

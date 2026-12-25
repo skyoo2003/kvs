@@ -1,0 +1,31 @@
+name: Soak
+
+# The faults and the linearizability check are too slow for a pull request. Once a week still finds
+# a dependency update that broke the write path, and hashicorp/raft is the one to worry about: run
+# this by hand on a branch that changes its version.
+on:
+  schedule:
+  - cron: "0 5 * * 1"
+  workflow_dispatch:
+  pull_request:
+    branches:
+    - main
+    paths:
+    - ".github/workflows/soak.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - name: Checkout the code
+      uses: actions/checkout@v7.0.1
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+    - name: Load and faults
+      run: make soak SOAK=15m
