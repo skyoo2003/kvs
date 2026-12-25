@@ -48,7 +48,9 @@ type Speculation struct {
 	Err	error
 }
 
-func (s *Store) SpeculateBatch(fns []func(tx *Tx) error) []Speculation
+func (s *Store) SpeculateBatch(
+	fns []func(tx *Tx) error, check func(lines [][]byte) (last bool, err error),
+) []Speculation
 
 func (s *Store) Snapshot() ([][]byte, error)
 

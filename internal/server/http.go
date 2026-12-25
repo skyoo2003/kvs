@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/skyoo2003/kvs/internal/cluster"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
 
@@ -18,6 +19,11 @@ const errNotUTF8 = "stored value is not valid UTF-8: read it over the Redis API"
 
 // httpMaxBody caps a PUT body, which is held in memory whole.
 const httpMaxBody = 64 << 20
+
+const (
+	healthzPath = "/healthz"
+	readyzPath  = "/readyz"
+)
 
 type httpHandler struct {
 	store *kvs.Store
@@ -44,8 +50,8 @@ func NewHTTPHandler(store *kvs.Store) http.Handler {
 
 	handler := &httpHandler{store: store}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", handler.handleHealth)
-	mux.HandleFunc("/readyz", handler.handleReady)
+	mux.HandleFunc(healthzPath, handler.handleHealth)
+	mux.HandleFunc(readyzPath, handler.handleReady)
 	mux.HandleFunc("/v1/keys/", handler.handleKey)
 
 	return mux
@@ -178,6 +184,10 @@ func (h *httpHandler) handlePut(w http.ResponseWriter, r *http.Request, key stri
 	if err := h.store.Put(key, *req.Value); err != nil {
 		if errors.Is(err, kvs.ErrNotLeader) {
 			writeJSONError(w, http.StatusConflict, err.Error())
+			return
+		}
+		if errors.Is(err, cluster.ErrWriteTooLarge) {
+			writeJSONError(w, http.StatusRequestEntityTooLarge, err.Error())
 			return
 		}
 

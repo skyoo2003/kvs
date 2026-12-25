@@ -14,6 +14,9 @@ type Config struct {
 	// anything that can list processes. It comes from the config file or from
 	// KVS_RESP_PASSWORD instead.
 	RESPPassword string
+	// HTTPGRPCPassword is the credential HTTP and gRPC clients must send as a bearer token. An empty
+	// value leaves both listeners open, even when RESPPassword is set. It has no flag either.
+	HTTPGRPCPassword string
 	// DataDir is where the append log lives, and setting it is what makes the keyspace
 	// outlive the process. An empty value keeps everything in memory.
 	//

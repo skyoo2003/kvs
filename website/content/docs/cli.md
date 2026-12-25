@@ -47,8 +47,9 @@ surfacing later. What a cluster does and does not promise is on the
 
 ### Configuration without flags
 
-Every `serve` flag has a config file and environment equivalent. The RESP password has **only**
-those: a credential passed as an argument is visible to anything that can list processes.
+Every `serve` flag has a config file and environment equivalent. The two passwords have **only**
+those: a credential passed as an argument is visible to anything that can list processes. Neither
+covers the other's listeners, so set both to close all three.
 
 | Setting | Config key | Environment |
 |---------|-----------|-------------|
@@ -56,6 +57,7 @@ those: a credential passed as an argument is visible to anything that can list p
 | gRPC address | `grpc_addr` | `KVS_GRPC_ADDR` |
 | RESP address | `resp_addr` | `KVS_RESP_ADDR` |
 | RESP password | `resp_password` | `KVS_RESP_PASSWORD` |
+| HTTP and gRPC password | `http_grpc_password` | `KVS_HTTP_GRPC_PASSWORD` |
 | Data directory | `data_dir` | `KVS_DATA_DIR` |
 | Raft address | `raft_addr` | `KVS_RAFT_ADDR` |
 | Cluster to join | `join` | `KVS_JOIN` |

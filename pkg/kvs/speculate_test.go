@@ -289,7 +289,7 @@ func TestSpeculateBatchStacksWritesAndRollsThemAllBack(t *testing.T) {
 		}
 	}
 
-	results := store.SpeculateBatch([]func(tx *Tx) error{push("a", nil), push("lost", failure), push("b", nil)})
+	results := store.SpeculateBatch([]func(tx *Tx) error{push("a", nil), push("lost", failure), push("b", nil)}, nil)
 	if len(results) != 3 || !errors.Is(results[1].Err, failure) {
 		t.Fatalf("SpeculateBatch() = %v, want three results and %v in the middle", results, failure)
 	}
@@ -334,7 +334,7 @@ func TestSpeculateBatchStopsAfterAWatchedKey(t *testing.T) {
 		"only a look": {fn: func(tx *Tx) error { tx.Get("watched"); return nil }, want: 2},
 	}
 	for name, tt := range tests {
-		if got := len(store.SpeculateBatch([]func(tx *Tx) error{tt.fn, set("next")})); got != tt.want {
+		if got := len(store.SpeculateBatch([]func(tx *Tx) error{tt.fn, set("next")}, nil)); got != tt.want {
 			t.Errorf("%s: SpeculateBatch() ran %d writes, want %d", name, got, tt.want)
 		}
 	}

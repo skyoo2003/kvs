@@ -45,14 +45,17 @@ func newGoRedisClient(t testing.TB, opts *redis.Options) *redis.Client {
 	return client
 }
 
-// TestGoRedisNegotiatesRESP2 is the compatibility check that matters most: go-redis asks for
-// RESP3 by default, and kvs answers NOPROTO. The client has to fall back on its own for any
-// of the rest of this to work.
-func TestGoRedisNegotiatesRESP2(t *testing.T) {
+// TestGoRedisNegotiatesRESP3 checks what the rest of this file runs on: go-redis asks for RESP3 by default
+// and would go on in RESP2 without a word if kvs refused.
+func TestGoRedisNegotiatesRESP3(t *testing.T) {
 	client := newGoRedisClient(t, &redis.Options{})
 
-	if got, err := client.Ping(t.Context()).Result(); err != nil || got != respPong {
-		t.Fatalf("Ping() = %q, %v, want %q", got, err, respPong)
+	got, err := client.Do(t.Context(), "HELLO").Result()
+	if err != nil {
+		t.Fatalf("HELLO error = %v", err)
+	}
+	if fields, ok := got.(map[any]any); !ok || fields["proto"] != int64(3) {
+		t.Fatalf("HELLO = %v, want a map with proto 3", got)
 	}
 }
 

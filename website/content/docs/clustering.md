@@ -74,6 +74,21 @@ one that was killed, so there is nothing to clean up.
 **One node means one disk.** Durability is not availability: a lost disk is lost data, and a
 stopped process is a stopped service. That is what clustering is for.
 
+### Backing up a single node
+
+Copy the data directory. kvs can keep running and taking writes:
+
+```sh
+cp -R /var/lib/kvs /backup/kvs-2026-12-25
+```
+
+The copy holds every write that was acknowledged before `cp` started, and may hold some that came
+later. To restore it, stop kvs, put the copy in place of the data directory, and start kvs again.
+Try a backup before you need it: start kvs on the copy with other ports, and read a few keys.
+
+This is for one node without `--raft-addr`. The files of a cluster node change in place, so stop that
+node before you copy its directory.
+
 ### Moving between one node and a cluster
 
 A single node keeps its data in `kvs.log`, and a node in a cluster keeps it in `raft`. Neither reads the
@@ -254,9 +269,9 @@ The first node of a cluster is the exception. If it lost its data directory and 
 others reach it.
 
 **The port between the nodes is open to anyone who reaches it.** `--raft-addr` has no password and no
-encryption, and `resp_password` does not cover it. Whoever can connect to it can take part in the cluster,
-which means changing or deleting everything in it. Let only the nodes themselves reach that port, with a
-firewall or a private network.
+encryption, and neither `resp_password` nor `http_grpc_password` covers it. Whoever can connect to it can
+take part in the cluster, which means changing or deleting everything in it. Let only the nodes themselves
+reach that port, with a firewall or a private network.
 
 **Only the leader takes writes,** and each protocol says so its own way:
 
@@ -274,6 +289,31 @@ write cannot tell whether it will land. It does not send the client elsewhere, b
 that follows `MOVED` would send the write again and an `INCR` could count twice. RESP answers
 `leadership lost mid-write: it may or may not have been applied`, HTTP answers `500`, and gRPC
 answers `INTERNAL`. Read the key back before retrying anything that is not safe to repeat.
+
+**One write takes about 8 MiB.** The nodes have to pass a write on within seconds, and one far larger never
+gets through and holds up every write behind it. So the leader refuses a write that comes to more than
+16 MiB in the encoded form the nodes exchange, and carries on with the others. Plain text of 8 MiB fits.
+Other data takes more room: random bytes fit up to about 3 MiB, and text full of quotes or of `<`, `>` and
+`&` fits less than plain text does.
+
+A transaction, a script or an `MSET` counts as one write with everything it changes. A change to a list,
+hash, set or sorted set counts as the whole of it, because that is what the leader sends. One that is
+already over the limit, from an older version, can still be read and deleted. A change that leaves it over
+the limit is refused, and so are `EXPIRE` and `RENAME`. A refused write stores nothing, and sending it again
+gives the same answer:
+
+| Protocol | Reply |
+|---|---|
+| RESP | `ERR write too large: ...` |
+| HTTP | `413 Request Entity Too Large` |
+| gRPC | `INVALID_ARGUMENT` |
+
+Large writes that arrive together are passed on a few at a time, and other writes wait for them meanwhile.
+On one laptop running all three nodes, small writes waited up to 4 seconds behind one of 8 MiB, and 32
+seconds behind 64. A single node does not have this limit.
+
+The limit does not free a cluster that is already stuck on a far larger write from an older version. Restart
+its leader, and another node takes over.
 
 **Do not leave a cluster on mixed versions.** Each write now records the term its leader worked
 it out in, and a node skips one that was logged in a later term, because another leader may have

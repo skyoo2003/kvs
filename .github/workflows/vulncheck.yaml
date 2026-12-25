@@ -1,0 +1,30 @@
+name: Vulnerabilities
+
+# Weekly as well as on a change to the dependencies: a new advisory needs no change here to apply,
+# and checking every pull request would stop work that has nothing to do with it.
+on:
+  schedule:
+  - cron: "0 4 * * 1"
+  pull_request:
+    branches:
+    - main
+    paths:
+    - "go.mod"
+    - "go.sum"
+    - ".github/workflows/vulncheck.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout the code
+      uses: actions/checkout@v7.0.1
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+    - name: Look for known vulnerabilities that kvs reaches
+      run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
