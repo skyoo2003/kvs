@@ -215,9 +215,9 @@ EXEC
 longer the leader. This costs a write, so keep it for the reads that need it.
 
 **The port between the nodes is open to anyone who reaches it.** `--raft-addr` has no password and no
-encryption, and `resp_password` does not cover it. Whoever can connect to it can take part in the cluster,
-which means changing or deleting everything in it. Let only the nodes themselves reach that port, with a
-firewall or a private network.
+encryption, and neither `resp_password` nor `http_grpc_password` covers it. Whoever can connect to it can
+take part in the cluster, which means changing or deleting everything in it. Let only the nodes themselves
+reach that port, with a firewall or a private network.
 
 **Only the leader takes writes,** and each protocol says so its own way:
 

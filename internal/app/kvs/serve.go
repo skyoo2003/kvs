@@ -72,9 +72,10 @@ func resolveServeConfig(flags *pflag.FlagSet) server.Config {
 	if cfg.NodeID = resolveStringValue(flags, "node-id", "node_id"); cfg.NodeID == "" {
 		cfg.NodeID = cfg.RESPAddr
 	}
-	// Password only, with no flag of its own: a credential passed as an argument shows up in
-	// the process list. Set resp_password in the config file or KVS_RESP_PASSWORD instead.
+	// The passwords have no flag of their own: a credential passed as an argument shows up in the
+	// process list. Set them in the config file, or in KVS_RESP_PASSWORD and KVS_HTTP_GRPC_PASSWORD.
 	cfg.RESPPassword = viper.GetString("resp_password")
+	cfg.HTTPGRPCPassword = viper.GetString("http_grpc_password")
 
 	return cfg
 }
