@@ -57,6 +57,10 @@ resp_addr: ":6379"
 resp_password: "s3cret"
 ```
 
+Until a client has authenticated, one command may carry at most 10 arguments of 16 KiB each, as in
+Redis, and anything larger is a protocol error that closes the connection. So a client without the
+password cannot fill the server's memory.
+
 ### Containers
 
 The image publishes 6379, but the loopback default still applies inside the container, so
@@ -123,6 +127,10 @@ million empty arguments costs the server far more than its bytes say. A command 
 is refused and marks the transaction, so `EXEC` answers `EXECABORT` rather than applying part of
 a batch and dropping the rest.
 
+The replies of one transaction may add up to **512 MiB**. Past that `EXEC` answers an error that says
+the transaction was applied. The whole batch has run by then, and only the replies are lost. The same
+limit covers what one script returns, and each reply a script reads with `redis.call`.
+
 ### Publish and subscribe
 
 `PSUBSCRIBE` `PUBLISH` `PUNSUBSCRIBE` `SUBSCRIBE` `UNSUBSCRIBE`
@@ -152,7 +160,8 @@ after seeing that code. `EVAL` caches on the way through, so that fallback needs
 `KVS.JOIN <node-id> <raft-addr>` asks the node it is sent to, which has to be the leader, to
 admit another node as a voting member. `kvs serve --join` sends it for you; it is on the RESP
 listener rather than a port of its own so that joining authenticates the same way everything
-else does.
+else does. A node that is in a cluster already adds that cluster's id as a third argument, and is
+refused by any other cluster.
 
 `KVS.LEAVE <node-id>` asks the leader to drop a member, and answers an error for an id that is not
 in the cluster or is the leader's own. See
@@ -161,6 +170,9 @@ in the cluster or is the leader's own. See
 ## Behaviour worth knowing
 
 These are the places kvs answers correctly but not identically to Redis.
+
+**One command may carry 1 GiB in all.** One argument may be up to 512 MiB, and a command up to
+1,048,576 arguments. A larger command is a protocol error, which closes the connection.
 
 **One keyspace.** `SELECT` accepts only index 0, and `FLUSHDB` and `FLUSHALL` do the same
 thing.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -656,7 +657,7 @@ func startCluster(t testing.TB, size int) []*testNode {
 	if size > 1 {
 		leader := waitForLeader(t, nodes[:1])
 		for _, node := range nodes[1:] {
-			if err := leader.node.Join(node.id, node.raftAddr); err != nil {
+			if err := leader.node.Join(node.id, node.raftAddr, ""); err != nil {
 				t.Fatalf("Join(%s) error = %v", node.id, err)
 			}
 		}
@@ -714,6 +715,25 @@ func (n *testNode) mustEventuallyHold(t testing.TB, key, want string) {
 
 		return err == nil && got == want
 	})
+}
+
+func (n *testNode) mustNotHold(t testing.TB, key string) {
+	t.Helper()
+
+	if _, err := n.store.Get(key); !errors.Is(err, kvs.ErrKeyNotFound) {
+		t.Errorf("%s Get(%q) error = %v, want %v", n.id, key, err, kvs.ErrKeyNotFound)
+	}
+}
+
+// putMany acknowledges count writes on this node, which has to be the leader.
+func (n *testNode) putMany(t testing.TB, prefix string, count int) {
+	t.Helper()
+
+	for i := range count {
+		if err := n.store.Put(prefix+strconv.Itoa(i), "x"); err != nil {
+			t.Fatalf("%s Put() error = %v", n.id, err)
+		}
+	}
 }
 
 func waitForLeader(t testing.TB, nodes []*testNode) *testNode {
@@ -818,17 +838,17 @@ func TestJoinRefusesATakenIDAtAnotherAddress(t *testing.T) {
 	leader := waitForLeader(t, nodes)
 
 	for _, node := range nodes {
-		if err := leader.node.Join(node.id, testport.Addr(t)); err == nil {
+		if err := leader.node.Join(node.id, testport.Addr(t), ""); err == nil {
 			t.Errorf("Join(%s) at another address error = nil, want a refusal", node.id)
 		}
-		if err := leader.node.Join(node.id, node.raftAddr); err != nil {
+		if err := leader.node.Join(node.id, node.raftAddr, ""); err != nil {
 			t.Errorf("Join(%s) at its own address error = %v, want nil", node.id, err)
 		}
 	}
 
 	// The first node is recorded by IP, so a name for that IP is the same address.
 	_, port, _ := net.SplitHostPort(nodes[0].raftAddr)
-	if err := leader.node.Join(nodes[0].id, "localhost:"+port); err != nil {
+	if err := leader.node.Join(nodes[0].id, "localhost:"+port, ""); err != nil {
 		t.Errorf("Join() by host name error = %v, want nil", err)
 	}
 
@@ -852,7 +872,7 @@ func TestLeaveStopsCountingADeadNode(t *testing.T) {
 
 	replacement := &testNode{id: "node-3", raftAddr: testport.Addr(t), dir: filepath.Join(t.TempDir(), "node-3")}
 	replacement.start(t, false)
-	if err := leader.node.Join(replacement.id, replacement.raftAddr); err != nil {
+	if err := leader.node.Join(replacement.id, replacement.raftAddr, ""); err != nil {
 		t.Fatalf("Join() error = %v", err)
 	}
 	if got := leader.node.Peers(); got != 2 {
@@ -861,6 +881,92 @@ func TestLeaveStopsCountingADeadNode(t *testing.T) {
 
 	others[1].stop(t)
 	waitForWrite(t, []*testNode{leader, replacement}, "after", "second failure")
+}
+
+// The first node has no --join in its command, so when it comes back without its disk it starts a cluster
+// of its own on the address the others know. Neither side may take the other for its own.
+func TestANodeThatLostItsDiskDoesNotSplitTheCluster(t *testing.T) {
+	t.Parallel()
+
+	nodes := startCluster(t, 3)
+	leader := waitForLeader(t, nodes)
+	leader.putMany(t, "real-", 20)
+	for _, node := range nodes {
+		node.mustEventuallyHold(t, "real-19", "x")
+		eventually(t, node.id+" to learn its cluster", func() bool { return node.node.ClusterID() != "" })
+	}
+	for _, node := range nodes {
+		node.stop(t)
+	}
+
+	first, others := nodes[0], nodes[1:]
+	if err := os.RemoveAll(first.dir); err != nil {
+		t.Fatalf("RemoveAll() error = %v", err)
+	}
+	first.start(t, true)
+	waitForLeader(t, nodes[:1])
+	// More than the others have, so that their history looks like the start of this one.
+	first.putMany(t, "rogue-", 40)
+
+	for _, node := range others {
+		node.restart(t)
+		if err := first.node.Join(node.id, node.raftAddr, node.node.ClusterID()); err == nil {
+			t.Errorf("Join(%s) into the new cluster error = nil, want a refusal", node.id)
+		}
+	}
+
+	// The two are a majority of the real cluster, and go on without the first.
+	taker := waitForWrite(t, others, "after", "x")
+	taker.putMany(t, "later-", 40)
+	for _, node := range others {
+		node.mustEventuallyHold(t, "later-39", "x")
+		node.mustEventuallyHold(t, "real-19", "x")
+		node.mustNotHold(t, "rogue-0")
+	}
+	// Long enough for the leader above to have sent the first node several messages.
+	time.Sleep(time.Second)
+	first.mustNotHold(t, "after")
+	first.mustNotHold(t, "later-39")
+	first.mustEventuallyHold(t, "rogue-39", "x")
+
+	// The way back that the log and the documentation name.
+	first.stop(t)
+	if err := os.RemoveAll(first.dir); err != nil {
+		t.Fatalf("RemoveAll() error = %v", err)
+	}
+	if err := taker.node.Leave(first.id); err != nil {
+		t.Fatalf("Leave() of the emptied node error = %v", err)
+	}
+	first.start(t, false)
+	if err := taker.node.Join(first.id, first.raftAddr, first.node.ClusterID()); err != nil {
+		t.Fatalf("Join() of the emptied node error = %v", err)
+	}
+	first.mustEventuallyHold(t, "real-19", "x")
+	first.mustEventuallyHold(t, "later-39", "x")
+}
+
+// While the others are up, an emptied first node has written nothing of its own yet and is taken back.
+func TestANodeThatLostItsDiskIsTakenBackByARunningCluster(t *testing.T) {
+	t.Parallel()
+
+	nodes := startCluster(t, 3)
+	leader := waitForLeader(t, nodes)
+	if err := leader.store.Put("real", "x"); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+	first, others := nodes[0], nodes[1:]
+	first.stop(t)
+	taker := waitForWrite(t, others, "while-away", "x")
+	if err := os.RemoveAll(first.dir); err != nil {
+		t.Fatalf("RemoveAll() error = %v", err)
+	}
+	first.start(t, true)
+
+	first.mustEventuallyHold(t, "real", "x")
+	first.mustEventuallyHold(t, "while-away", "x")
+	if got, want := first.node.ClusterID(), taker.node.ClusterID(); got != want {
+		t.Errorf("ClusterID() = %q, want %q", got, want)
+	}
 }
 
 func TestLeaveRefusals(t *testing.T) {

@@ -18,7 +18,7 @@ type fakeCluster struct {
 	err      error
 }
 
-func (f *fakeCluster) Join(string, string) error { return f.err }
+func (f *fakeCluster) Join(_, _, _ string) error { return f.err }
 func (f *fakeCluster) Leave(string) error        { return f.err }
 func (f *fakeCluster) LeaderID() string          { return f.leaderID }
 func (f *fakeCluster) IsLeader() bool            { return f.leader }
@@ -211,6 +211,7 @@ func TestMembershipCommandsAnswerWhatTheClusterSaid(t *testing.T) {
 			client := newRESPClientTo(t, server)
 			client.do(tt.want+respCRLF, "KVS.LEAVE", "x")
 			client.do(tt.want+respCRLF, "KVS.JOIN", "x", "127.0.0.1:7901")
+			client.do(tt.want+respCRLF, "KVS.JOIN", "x", "127.0.0.1:7901", "some-cluster")
 		})
 	}
 }

@@ -115,6 +115,31 @@ back. The leader refuses to remove itself, so stop it first and ask the leader t
 Removing a member needs a majority like any write, so do it before a second node fails. A member
 that moves to another `--raft-addr` has to be removed first too.
 
+### When the first node loses its disk
+
+The first node has no `--join` in its command. If its data directory is empty, that command starts a new
+cluster, and kvs logs that it does. While the other nodes are up and it has taken no write, they take it
+back. If it comes up before them, it is a cluster of its own, and it acknowledges writes the others will
+never have.
+
+Every cluster has an id, so the two do not mix. The nodes of one refuse messages and `KVS.JOIN` from the
+other, and both sides log it. To repair it, stop the emptied node and delete its data directory. Then
+remove it from the real cluster, on that cluster's leader, and start it with `--join`:
+
+```sh
+$ redis-cli -p 6382 KVS.LEAVE 127.0.0.1:6381
+$ kvs serve --data-dir /var/lib/kvs1 --raft-addr 127.0.0.1:7901 --resp-addr 127.0.0.1:6381 \
+            --join 127.0.0.1:6382
+```
+
+Do the same for any node that lost its disk, and for the first one before you start it again. `KVS.LEAVE`
+matters because a node that comes back empty has forgotten which writes it had agreed to. If it still
+counts as a member and another node fails before it has caught up, an acknowledged write can be lost.
+
+A cluster from before there were ids gets one with the first write or `KVS.JOIN` after an upgraded node
+becomes the leader, and each node learns it from the leader once that node is upgraded too. Until then it
+is not protected.
+
 ### What it promises
 
 **An acknowledged write survives losing a minority.** A majority has it on disk before the

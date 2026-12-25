@@ -44,6 +44,8 @@ Two guards against another leader's writes, and each needs the other:
 
 - `Node.catchUp` waits for `raft.Barrier` once per term, so a new leader's store holds every earlier
   entry before `Speculate` reads it.
+  A leader whose cluster has no id yet also proposes one there. That entry changes no key, so the model
+  leaves it out.
 - The entry carries that term in `Extensions`, and `fsm.Apply` skips it on every node
   (`errStaleTerm`) if it was logged in another term. This covers a write that stalls after
   `Speculate` while the leadership leaves and comes back.
@@ -57,7 +59,7 @@ must not start to without another guard here. The `enqueue-timeout` mutant shows
 
 ## What is covered
 
-Sync commit: `ee5abfc759b93532edb509796d98f2bfb5bdce0d`
+Sync commit: `288dcc541c71a6dc24299a11a3ef1d73972ae2ef`
 
 `check.sh` reads that line and this table, and compares each declaration with the working tree.
 Keep their format.
@@ -92,7 +94,8 @@ violation.
 it). `SpeculateBatch` leaves the store as it found it (`pkg/kvs/speculate_test.go`). A committed entry
 stays on disk.
 
-**Left out.** Reads, which may be stale by design; snapshots and `ReplaceWith`; membership changes;
+**Left out.** Messages between two clusters
+(`TestANodeThatLostItsDiskDoesNotSplitTheCluster`). Reads, which may be stale by design; snapshots and `ReplaceWith`; membership changes;
 expiry; `WATCH` (`TestABatchDoesNotHideAConflictFromAWatch`); a write that changes nothing, whose answer
 depends on the batch it was in (`TestAnAnswerDoesNotOutliveTheBatchItBuiltOn`); a node closing
 (`TestCloseLeavesNoWriteWaiting`); encode and decode errors, and disk errors; the single-node
