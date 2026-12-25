@@ -1,8 +1,6 @@
 package server
 
 import (
-	"bytes"
-
 	"github.com/skyoo2003/kvs/internal/resp"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
@@ -67,6 +65,9 @@ func (c *respConn) cmdDiscard(_ [][]byte) error {
 // The replies are encoded into memory rather than into the connection while the store lock is
 // held. A reply larger than the connection's buffer would otherwise reach the socket under
 // that lock, and one slow client would stall every other writer.
+//
+// Replies past the budget are thrown away as they come, and the batch still runs to its end. Stopping
+// there would leave part of it applied.
 func (c *respConn) cmdExec(_ [][]byte) error {
 	if !c.inMulti {
 		return c.writer.WriteError("ERR EXEC without MULTI")
@@ -88,7 +89,7 @@ func (c *respConn) cmdExec(_ [][]byte) error {
 		return c.writer.WriteError("EXECABORT Transaction discarded because of previous errors.")
 	}
 
-	var encoded bytes.Buffer
+	var encoded respReplyBuffer
 	buffered := resp.NewWriter(&encoded)
 	outer := c.writer
 
@@ -124,6 +125,9 @@ func (c *respConn) cmdExec(_ [][]byte) error {
 
 	if conflicted {
 		return c.writer.WriteNullArray()
+	}
+	if encoded.over {
+		return c.writer.WriteError(respErrExecReplyTooBig)
 	}
 
 	return c.writer.WriteRaw(encoded.Bytes())
@@ -168,7 +172,7 @@ func (c *respConn) cmdReset(_ [][]byte) error {
 	c.server.broker.dropConn(c)
 	c.channels, c.patterns = nil, nil
 	c.name = ""
-	c.authed = c.server.password == ""
+	c.setAuthed(c.server.password == "")
 
 	return c.writer.WriteSimple("RESET")
 }
@@ -216,7 +220,7 @@ func (c *respConn) authenticate(user, password []byte) error {
 		return errRESPWrongPass
 	}
 
-	c.authed = true
+	c.setAuthed(true)
 
 	return nil
 }

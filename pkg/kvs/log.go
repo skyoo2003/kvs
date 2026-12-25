@@ -91,6 +91,10 @@ const logName = datadir.LogName
 // cut short is overwritten by the next rather than left behind.
 const compactName = logName + ".compact"
 
+// damagedName starts the name a log is kept under when part of it could not be read. The time it was
+// found follows.
+const damagedName = logName + ".damaged-"
+
 // The log is rewritten once it reaches compactFloor bytes and twice the size the last rewrite left it
 // at, which are the defaults Redis uses. The factor keeps the cost in proportion to what is written,
 // and the floor keeps a small keyspace from being rewritten all the time.
@@ -180,6 +184,7 @@ type logFile interface {
 // buffered so far, on behalf of everyone else waiting.
 type appendLog struct {
 	path string
+	lock io.Closer // keeps every other process out of the directory
 
 	// mu guards everything below except file, which belongs to whoever set flushing.
 	mu   sync.Mutex
@@ -229,8 +234,10 @@ func openLog(dir string) (*appendLog, error) {
 // replay feeds every record to apply, in the order they were written.
 //
 // A log whose last record was cut short stops there. That is what a crash part-way through an
-// append leaves behind, and the records before it are still sound, so the reader keeps them,
-// says how much it dropped, and lets the startup rewrite clear the remains.
+// append leaves behind, and the records before it are still sound, so the reader keeps them and
+// says how much it dropped. Damage in the middle looks the same from here, and there the dropped part
+// holds acknowledged writes, so the whole file is kept under another name before the startup rewrite
+// replaces it.
 func (l *appendLog) replay(apply func(rec *record) error) error {
 	decoder := json.NewDecoder(l.file)
 
@@ -245,8 +252,13 @@ func (l *appendLog) replay(apply func(rec *record) error) error {
 			if info, statErr := l.file.Stat(); statErr == nil {
 				size = info.Size()
 			}
-			log.Printf("kvs: %s is unreadable %d bytes in, dropping the remaining %d: %v",
-				l.path, decoder.InputOffset(), size-decoder.InputOffset(), err)
+			kept, keepErr := l.keepDamaged()
+			if keepErr != nil {
+				return fmt.Errorf("%s is unreadable %d bytes in, and keeping a copy of it failed: %w",
+					l.path, decoder.InputOffset(), keepErr)
+			}
+			log.Printf("kvs: %s is unreadable %d bytes in, dropping the remaining %d; the whole file is kept as %s: %v",
+				l.path, decoder.InputOffset(), size-decoder.InputOffset(), kept, err)
 
 			return nil
 		}
@@ -255,6 +267,41 @@ func (l *appendLog) replay(apply func(rec *record) error) error {
 			return err
 		}
 	}
+}
+
+// keepDamaged gives the log a second name that the rewrite leaves alone, and returns it.
+func (l *appendLog) keepDamaged() (string, error) {
+	kept := filepath.Join(filepath.Dir(l.path), damagedName+time.Now().UTC().Format("20060102T150405.000000000Z"))
+	// A link needs no room on the disk, but not every filesystem has them.
+	if err := os.Link(l.path, kept); err != nil {
+		if err := copyFile(l.path, kept); err != nil {
+			return "", err
+		}
+	}
+
+	return kept, datadir.SyncDir(filepath.Dir(l.path))
+}
+
+func copyFile(from, to string) error {
+	//nolint:gosec // Both paths are in the data directory the operator named; that is the feature.
+	source, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = source.Close() }()
+
+	//nolint:gosec // As above.
+	target, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = target.Close() }()
+
+	if _, err := io.Copy(target, source); err != nil {
+		return err
+	}
+
+	return target.Sync()
 }
 
 // enqueue adds the records of the write at rev. The caller holds the store's lock, and the write is
@@ -523,6 +570,9 @@ func (l *appendLog) replaceFile(next *os.File) (renamed bool, size int64, err er
 
 // close flushes what is still buffered and lets the file go. Nothing may be enqueued once it starts.
 func (l *appendLog) close() error {
+	// Last, once nothing here touches the directory any more.
+	defer func() { _ = l.lock.Close() }()
+
 	l.mu.Lock()
 	l.closing = true
 	for l.compacting {

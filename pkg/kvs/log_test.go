@@ -3,6 +3,7 @@ package kvs
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -157,6 +158,46 @@ func TestReplayOfARunOutExpiryDoesNotReviveTheKey(t *testing.T) {
 	}
 }
 
+// Opening rewrites the log, so a second store on the directory would leave the first one acknowledging
+// writes into a file nobody will read again.
+func TestASecondOpenIsRefusedAndHarmless(t *testing.T) {
+	dir := t.TempDir()
+	first := openTestStore(t, dir)
+
+	if second, err := Open(dir, nil); !errors.Is(err, datadir.ErrLocked) {
+		if err == nil {
+			_ = second.Close()
+		}
+		t.Fatalf("second Open() error = %v, want %v", err, datadir.ErrLocked)
+	}
+	if err := first.Put("acked", "1"); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	if got, err := openTestStore(t, dir).Get("acked"); err != nil || got != "1" {
+		t.Errorf("Get() after a restart = %v, %v, want 1", got, err)
+	}
+}
+
+// An Open that fails must not keep the directory from the next one.
+func TestAFailedOpenLetsGoOfTheDirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, datadir.FormatName), []byte("999"), 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if _, err := Open(dir, nil); !errors.Is(err, datadir.ErrFormat) {
+		t.Fatalf("Open() error = %v, want %v", err, datadir.ErrFormat)
+	}
+	if err := os.Remove(filepath.Join(dir, datadir.FormatName)); err != nil {
+		t.Fatalf("Remove() error = %v", err)
+	}
+
+	openTestStore(t, dir)
+}
+
 // A crash part-way through an append leaves a record that stops mid-object. Everything written
 // before it is still sound and has to come back.
 func TestStoreToleratesTruncatedTail(t *testing.T) {
@@ -184,6 +225,41 @@ func TestStoreToleratesTruncatedTail(t *testing.T) {
 	}
 	if _, err := reopened.Get("cut"); !errors.Is(err, ErrKeyNotFound) {
 		t.Fatalf(`Get("cut") error = %v, want %v`, err, ErrKeyNotFound)
+	}
+}
+
+// Damage in the middle drops acknowledged writes, and the startup rewrite must not take the only copy of
+// them along.
+func TestADamagedLogIsKept(t *testing.T) {
+	dir := t.TempDir()
+	store := openTestStore(t, dir)
+	for i := range 100 {
+		if err := store.Put(fmt.Sprintf("key-%03d", i), "value"); err != nil {
+			t.Fatalf("Put() error = %v", err)
+		}
+	}
+	_ = store.Close()
+
+	path := filepath.Join(dir, logName)
+	//nolint:gosec // The path is the test's own temporary directory.
+	damaged, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile() error = %v", err)
+	}
+	at := bytes.Index(damaged, []byte(`"key-010"`))
+	damaged[at] = 'x'
+	//nolint:gosec // As above.
+	if err = os.WriteFile(path, damaged, 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+
+	openTestStore(t, dir)
+	kept, err := filepath.Glob(filepath.Join(dir, damagedName+"*"))
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("kept files = %v, %v, want one", kept, err)
+	}
+	if got, err := os.ReadFile(kept[0]); err != nil || !bytes.Equal(got, damaged) {
+		t.Errorf("the kept file holds %d bytes, %v, want the %d bytes of the log", len(got), err, len(damaged))
 	}
 }
 
