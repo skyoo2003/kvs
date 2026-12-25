@@ -74,6 +74,21 @@ one that was killed, so there is nothing to clean up.
 **One node means one disk.** Durability is not availability: a lost disk is lost data, and a
 stopped process is a stopped service. That is what clustering is for.
 
+### Backing up a single node
+
+Copy the data directory. kvs can keep running and taking writes:
+
+```sh
+cp -R /var/lib/kvs /backup/kvs-2026-12-25
+```
+
+The copy holds every write that was acknowledged before `cp` started, and may hold some that came
+later. To restore it, stop kvs, put the copy in place of the data directory, and start kvs again.
+Try a backup before you need it: start kvs on the copy with other ports, and read a few keys.
+
+This is for one node without `--raft-addr`. The files of a cluster node change in place, so stop that
+node before you copy its directory.
+
 ### Moving between one node and a cluster
 
 A single node keeps its data in `kvs.log`, and a node in a cluster keeps it in `raft`. Neither reads the
