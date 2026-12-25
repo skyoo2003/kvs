@@ -1,0 +1,5 @@
+kind: Documentation
+body: 'The documentation names the clients that need to be set to RESP2, such as node-redis, and says how to back up a single node while it runs.'
+time: 2026-12-25T21:40:00.000000+09:00
+custom:
+  Issue: "329"
