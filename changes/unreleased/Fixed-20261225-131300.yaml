@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A very large write, or many large ones at once, no longer stops a cluster. A cluster now refuses a write over about 8 MiB of text or 3 MiB of binary data, also in sizes that used to work. A list, hash, set or sorted set counts whole with each change.'
+time: 2026-12-25T13:11:00.000000+09:00
+custom:
+  Issue: "335"

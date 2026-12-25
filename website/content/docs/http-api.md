@@ -55,7 +55,8 @@ curl -X PUT http://localhost:3456/v1/keys/mykey \
 ```
 
 Response `204` (no content). `value` is required; an empty string is a value.
-The whole body may be up to 64 MiB; write anything larger over the [Redis API](../redis-api/).
+The whole body may be up to 64 MiB; write anything larger over the [Redis API](../redis-api/). In a cluster
+one write takes [about 8 MiB](../clustering/#what-it-does-not), whichever API it comes through.
 
 ### `DELETE /v1/keys/{key}`
 
@@ -113,7 +114,7 @@ All errors return a JSON body:
 | `404` | Key not found |
 | `405` | Method not allowed |
 | `409` | This node is in a cluster and is not the leader, so it cannot take the write |
-| `413` | Request body is larger than 64 MiB |
+| `413` | Request body is larger than 64 MiB, or the write is too large for a cluster |
 | `503` | This node has started and not caught up with its cluster yet, so it refuses reads. From `/readyz` also: it takes no writes and knows no node that does |
 | `500` | Internal server error, or the stored value is not a string or not valid UTF-8. In a cluster, a write may still have been applied |
 

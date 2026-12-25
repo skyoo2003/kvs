@@ -168,6 +168,45 @@ func (t *guardedTransport) DecodePeer(peer []byte) raft.ServerAddress {
 	return raft.ServerAddress(addr)
 }
 
+func (t *guardedTransport) AppendEntries(
+	id raft.ServerID, target raft.ServerAddress, request *raft.AppendEntriesRequest, reply *raft.AppendEntriesResponse,
+) error {
+	shorten(request)
+
+	return t.NetworkTransport.AppendEntries(id, target, request, reply)
+}
+
+func (t *guardedTransport) AppendEntriesPipeline(
+	id raft.ServerID, target raft.ServerAddress,
+) (raft.AppendPipeline, error) {
+	pipeline, err := t.NetworkTransport.AppendEntriesPipeline(id, target)
+
+	return shortPipeline{pipeline}, err
+}
+
+type shortPipeline struct{ raft.AppendPipeline }
+
+func (p shortPipeline) AppendEntries(
+	request *raft.AppendEntriesRequest, reply *raft.AppendEntriesResponse,
+) (raft.AppendFuture, error) {
+	shorten(request)
+
+	return p.AppendPipeline.AppendEntries(request, reply)
+}
+
+// shorten leaves out the entries that would take a message over maxMessage, but never the first one. Raft
+// looks at what request still holds once it is sent, and goes on from there.
+func shorten(request *raft.AppendEntriesRequest) {
+	size := 0
+	for i, entry := range request.Entries {
+		if size += len(entry.Data); size > maxMessage && i > 0 {
+			request.Entries = request.Entries[:i]
+
+			return
+		}
+	}
+}
+
 // Close is called twice, by Raft when it stops and by Node.Close.
 func (t *guardedTransport) Close() error {
 	t.closing.Do(func() { close(t.done) })

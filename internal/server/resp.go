@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/skyoo2003/kvs/internal/cluster"
 	"github.com/skyoo2003/kvs/internal/resp"
 	"github.com/skyoo2003/kvs/pkg/kvs"
 )
@@ -394,6 +395,9 @@ func (c *respConn) writeFailure(err error) error {
 	// Redis's word for it, which clients know to wait on.
 	if errors.Is(err, kvs.ErrLoading) {
 		return c.writer.WriteError("LOADING " + err.Error())
+	}
+	if errors.Is(err, cluster.ErrWriteTooLarge) {
+		return c.writer.WriteError("ERR " + err.Error())
 	}
 
 	return c.writer.WriteError(err.Error())

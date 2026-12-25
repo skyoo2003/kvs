@@ -59,7 +59,7 @@ must not start to without another guard here. The `enqueue-timeout` mutant shows
 
 ## What is covered
 
-Sync commit: `7add2831f2624c75dffff59896be948c97bef99f`
+Sync commit: `39aa65bca322ce0c1512959cefc7ef38d2967455`
 
 `check.sh` reads that line and this table, and compares each declaration with the working tree.
 Keep their format.
@@ -98,7 +98,8 @@ stays on disk.
 **Left out.** Messages between two clusters
 (`TestANodeThatLostItsDiskDoesNotSplitTheCluster`). Reads, which may be stale by design; snapshots and `ReplaceWith`; membership changes;
 expiry; `WATCH` (`TestABatchDoesNotHideAConflictFromAWatch`); a write that changes nothing, whose answer
-depends on the batch it was in (`TestAnAnswerDoesNotOutliveTheBatchItBuiltOn`); a node closing
+depends on the batch it was in (`TestAnAnswerDoesNotOutliveTheBatchItBuiltOn`); a write refused for its
+size (`TestAWriteOverTheLimitIsNotSeenByTheRestOfItsBatch`); a node closing
 (`TestCloseLeavesNoWriteWaiting`); encode and decode errors, and disk errors; the single-node
 append log. Writes turned away at the first leader check are not modelled, as they touch nothing.
 A pass says nothing about these.

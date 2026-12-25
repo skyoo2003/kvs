@@ -178,7 +178,8 @@ in the cluster or is the leader's own. See
 These are the places kvs answers correctly but not identically to Redis.
 
 **One command may carry 1 GiB in all.** One argument may be up to 512 MiB, and a command up to
-1,048,576 arguments. A larger command is a protocol error, which closes the connection.
+1,048,576 arguments. A larger command is a protocol error, which closes the connection. In a cluster one
+write takes [about 8 MiB](../clustering/#what-it-does-not), and a larger one is answered `ERR write too large`.
 
 **One keyspace.** `SELECT` accepts only index 0, and `FLUSHDB` and `FLUSHALL` do the same
 thing.
