@@ -5,6 +5,25 @@ weight: 3
 
 The HTTP server exposes a JSON REST API for key-value operations.
 
+## Authentication
+
+The API is open to anyone who can connect unless you set `http_grpc_password` in the config file or
+`KVS_HTTP_GRPC_PASSWORD` in the environment. It covers HTTP and gRPC, and is separate from the Redis API's
+`resp_password`, which covers neither. There is no flag for it, because an argument is visible to anything
+that can list processes.
+
+```sh
+KVS_HTTP_GRPC_PASSWORD=s3cret kvs serve
+curl -H "Authorization: Bearer s3cret" http://localhost:3456/v1/keys/mykey
+```
+
+A request without the right password gets `401`. `/healthz` and `/readyz` never need it. gRPC clients send
+the same `Bearer s3cret` in the `authorization` metadata and get `UNAUTHENTICATED` otherwise, except from
+the health service.
+
+Use printable ASCII with no space at either end, since a header carries nothing else reliably. kvs has no
+TLS, so the password crosses the network in the clear: see the [trust boundary](../compatibility/#trust-boundary).
+
 ## Endpoints
 
 ### `GET /v1/keys/{key}`
@@ -36,7 +55,8 @@ curl -X PUT http://localhost:3456/v1/keys/mykey \
 ```
 
 Response `204` (no content). `value` is required; an empty string is a value.
-The whole body may be up to 64 MiB; write anything larger over the [Redis API](../redis-api/).
+The whole body may be up to 64 MiB; write anything larger over the [Redis API](../redis-api/). In a cluster
+one write takes [about 8 MiB](../clustering/#what-it-does-not), whichever API it comes through.
 
 ### `DELETE /v1/keys/{key}`
 
@@ -90,10 +110,11 @@ All errors return a JSON body:
 | Status | Description |
 |--------|-------------|
 | `400` | Key is missing, request body is invalid, or either is not valid UTF-8 |
+| `401` | `http_grpc_password` is set and the request does not carry it |
 | `404` | Key not found |
 | `405` | Method not allowed |
 | `409` | This node is in a cluster and is not the leader, so it cannot take the write |
-| `413` | Request body is larger than 64 MiB |
+| `413` | Request body is larger than 64 MiB, or the write is too large for a cluster |
 | `503` | This node has started and not caught up with its cluster yet, so it refuses reads. From `/readyz` also: it takes no writes and knows no node that does |
 | `500` | Internal server error, or the stored value is not a string or not valid UTF-8. In a cluster, a write may still have been applied |
 

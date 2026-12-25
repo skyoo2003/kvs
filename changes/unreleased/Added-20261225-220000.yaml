@@ -1,0 +1,5 @@
+kind: Added
+body: '`ZREMRANGEBYSCORE`, `ZPOPMIN`, `HMSET`, `LIMIT` on `ZRANGEBYSCORE`, `BYSCORE`, `REV` and `LIMIT` on `ZRANGE`, and `NX`, `XX`, `GT` and `LT` on the `EXPIRE` family, which rate limiters and delayed queues use.'
+time: 2026-12-25T22:00:00.000000+09:00
+custom:
+  Issue: "333"

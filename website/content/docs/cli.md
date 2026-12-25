@@ -47,8 +47,9 @@ surfacing later. What a cluster does and does not promise is on the
 
 ### Configuration without flags
 
-Every `serve` flag has a config file and environment equivalent. The RESP password has **only**
-those: a credential passed as an argument is visible to anything that can list processes.
+Every `serve` flag has a config file and environment equivalent. The two passwords have **only**
+those: a credential passed as an argument is visible to anything that can list processes. Neither
+covers the other's listeners, so set both to close all three.
 
 | Setting | Config key | Environment |
 |---------|-----------|-------------|
@@ -56,10 +57,33 @@ those: a credential passed as an argument is visible to anything that can list p
 | gRPC address | `grpc_addr` | `KVS_GRPC_ADDR` |
 | RESP address | `resp_addr` | `KVS_RESP_ADDR` |
 | RESP password | `resp_password` | `KVS_RESP_PASSWORD` |
+| HTTP and gRPC password | `http_grpc_password` | `KVS_HTTP_GRPC_PASSWORD` |
 | Data directory | `data_dir` | `KVS_DATA_DIR` |
 | Raft address | `raft_addr` | `KVS_RAFT_ADDR` |
 | Cluster to join | `join` | `KVS_JOIN` |
 | Node identity | `node_id` | `KVS_NODE_ID` |
+
+### `recover`
+
+Make a new cluster out of the data directory of one stopped node, after the majority was lost for good.
+Read [When the majority is lost for good](../clustering/#when-the-majority-is-lost-for-good) first: what the
+directory does not hold is lost.
+
+```sh
+$ kvs recover --data-dir /var/lib/kvs --raft-addr 10.0.0.1:7901 --node-id 10.0.0.1:6379        # only look
+$ kvs recover --data-dir /var/lib/kvs --raft-addr 10.0.0.1:7901 --node-id 10.0.0.1:6379 --yes  # do it
+```
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--data-dir` | Directory of the node to recover from | — (required) |
+| `--raft-addr` | Address the other cluster nodes will reach this one on | — (required) |
+| `--node-id` | Identity this node had in the cluster | `resp_addr`, as for `serve` |
+| `--yes` | Go ahead; without it the command prints what it would do and changes nothing | off |
+
+The first three have the config keys and environment variables that `serve` has. `--yes` has none. The command
+exits 1 and changes no data if the directory is in use, is not a cluster node's, holds no entries, has a format this build
+does not know, or belongs to a cluster without that node id.
 
 ### `version`
 

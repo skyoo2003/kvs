@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -141,6 +142,48 @@ func statFile(t *testing.T, path string) os.FileInfo {
 	}
 
 	return info
+}
+
+// The new log is complete here, and only its name is refused. The old file has been closed by then.
+func TestALogThatCannotBeReplacedGoesOn(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("nothing refuses the rename here")
+	}
+
+	dir := t.TempDir()
+	store := openListStore(t, dir, 1)
+
+	// The new file is there to be written to, and the directory takes no changes.
+	if err := os.WriteFile(filepath.Join(dir, compactName), nil, 0o600); err != nil {
+		t.Fatalf("WriteFile() error = %v", err)
+	}
+	//nolint:gosec // A directory needs the execute bit.
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("Chmod() error = %v", err)
+	}
+	//nolint:gosec // As above.
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	before := statFile(t, store.lg.path)
+	for _, item := range []string{"a", "b", "c"} {
+		push(t, store, "list", item)
+		waitForCompaction(store)
+	}
+	if !os.SameFile(before, statFile(t, store.lg.path)) {
+		t.Fatal("the log was replaced, so this tested nothing")
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	//nolint:gosec // As above.
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatalf("Chmod() error = %v", err)
+	}
+	want := []string{"a", "b", "c"}
+	if got := stored(t, openListStore(t, dir, 1), "list"); !slices.Equal(got, want) {
+		t.Fatalf("list after a restart = %v, want %v", got, want)
+	}
 }
 
 // A compaction that cannot finish leaves the old log in charge, and is not tried again at every write.

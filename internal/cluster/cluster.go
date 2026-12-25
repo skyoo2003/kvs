@@ -8,6 +8,7 @@ package cluster
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,6 +44,17 @@ const (
 	// MaxAppendEntries, so a batch reaches a follower in one message and its disk in one flush.
 	maxBatch = 64
 
+	// maxEntry is how many bytes the Raft entry of one write may have, which is just under 9 MiB of plain
+	// text. Raft's decoder copies all it has read of an entry for every 256 KiB more, so the time it takes
+	// grows with the square of the size: 0.1 seconds here, and over 10 for a value of 128 MiB. That is
+	// past transportTimeout, so such an entry never arrives, and no write after it can overtake it.
+	maxEntry = 16 << 20
+
+	// maxMessage is how many bytes of entries a follower gets in one message, and about how many a batch
+	// comes to. Raft puts up to 64 entries in one message or one write to the disk, whatever their size, and
+	// that many large ones take longer than transportTimeout too.
+	maxMessage = 4 * maxEntry
+
 	// transportPool and transportTimeout are what Raft's own examples use.
 	transportPool    = 3
 	transportTimeout = 10 * time.Second
@@ -58,6 +71,11 @@ const (
 // before the cluster confirmed it. The entry may still commit, so this is not a kvs.ErrNotLeader,
 // which tells a client that sending the write again is safe.
 var ErrOutcomeUnknown = errors.New("leadership lost mid-write: it may or may not have been applied")
+
+// ErrWriteTooLarge is what a write gets back when its Raft entry would be over maxEntry. Nothing was
+// proposed, and sending the write again gives the same answer.
+var ErrWriteTooLarge = errors.New("write too large: a cluster takes about 8 MiB of text in one, " +
+	"and a change to a list, hash, set or sorted set counts as the whole of it")
 
 // errStaleTerm is what applying an entry gives when it was worked out in an earlier term than the one
 // it was logged in. Every node skips it, so nothing changed anywhere.
@@ -340,7 +358,8 @@ func (n *Node) readyToLead() error {
 }
 
 // admit decides whether Raft gets to see a message from a node of the given cluster. A node from before
-// there were ids sends none, and is let in so that a cluster can be upgraded one node at a time.
+// there were ids sends none, and is let in so that a cluster can be upgraded one node at a time, unless
+// this cluster was recovered.
 func (n *Node) admit(cluster string) error {
 	own := n.identity.get()
 	if own == "" && cluster != "" {
@@ -361,8 +380,11 @@ func (n *Node) admit(cluster string) error {
 		}
 		own = n.identity.get()
 	}
-	if cluster == "" || cluster == own {
+	if cluster == own || (cluster == "" && !strings.HasPrefix(own, recoveredMark)) {
 		return nil
+	}
+	if cluster == "" {
+		cluster = "(without an id)"
 	}
 
 	if n.warned.CompareAndSwap(false, true) {
@@ -396,7 +418,7 @@ func (n *Node) propose(batch []*write) int {
 	for i, w := range batch {
 		fns[i] = w.run
 	}
-	speculations := n.store.SpeculateBatch(fns)
+	speculations := n.store.SpeculateBatch(fns, sizeCheck())
 
 	futures := make([]raft.ApplyFuture, len(speculations))
 	for i, speculation := range speculations {
@@ -433,6 +455,27 @@ func (n *Node) propose(batch []*write) int {
 	}
 
 	return len(speculations)
+}
+
+// sizeCheck refuses a write whose entry would be over maxEntry, and ends the batch once its entries come to
+// maxMessage. SpeculateBatch calls it, rather than propose afterwards, so that the writes behind a refused
+// one are not worked out from a change that never lands.
+func sizeCheck() func(lines [][]byte) (last bool, err error) {
+	total := 0
+
+	return func(lines [][]byte) (bool, error) {
+		// What json.Marshal makes of lines: brackets, and each line in base64 with two quotes and a comma.
+		size := 1
+		for _, line := range lines {
+			size += base64.StdEncoding.EncodedLen(len(line)) + 3
+		}
+		if size > maxEntry {
+			return false, ErrWriteTooLarge
+		}
+		total += size
+
+		return total >= maxMessage, nil
+	}
 }
 
 // outcome waits for one proposed entry and says what became of it.

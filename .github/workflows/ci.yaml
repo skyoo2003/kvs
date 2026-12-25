@@ -63,6 +63,18 @@ jobs:
         go-version-file: go.mod
     - name: Go test with the race detector
       run: make race
+  # The releases have Windows archives, and its files behave differently: what is open cannot be renamed over.
+  windows:
+    runs-on: windows-latest
+    steps:
+    - name: Checkout the code
+      uses: actions/checkout@v7.0.1
+    - name: Set up Go
+      uses: actions/setup-go@v7
+      with:
+        go-version-file: go.mod
+    - name: Go test of what keeps the data
+      run: go test ./internal/datadir ./pkg/kvs ./internal/server
   test:
     strategy:
       fail-fast: false

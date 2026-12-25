@@ -16,7 +16,8 @@ import (
 // starts a new cluster, on an address the old one still calls a member.
 //
 // So a cluster has an id. Its first leader draws one and has the cluster agree on it like on a write, a
-// node keeps the first it learns next to its Raft log, and every message between nodes carries it.
+// node keeps the first it learns next to its Raft log, and every message between nodes carries it. Only
+// Recover replaces it.
 
 // clusterIDKey is where the Raft store keeps the id. Losing the one means losing the other.
 var clusterIDKey = []byte("kvs-cluster-id")
@@ -25,6 +26,10 @@ var clusterIDKey = []byte("kvs-cluster-id")
 // The address is the one field of a message that Raft leaves to its transport to encode. A node from
 // before there were ids takes the whole for the address, which it only prints and compares.
 const clusterIDMark = "#"
+
+// recoveredMark starts the id of a cluster made by Recover. Nobody in it has run without an id, so there a
+// message without one can only come from the old cluster.
+const recoveredMark = "recovered-"
 
 // identity is the id of the cluster this node is in, or nothing until it has learned one.
 type identity struct {
@@ -166,6 +171,45 @@ func (t *guardedTransport) DecodePeer(peer []byte) raft.ServerAddress {
 	addr, _, _ := strings.Cut(string(peer), clusterIDMark)
 
 	return raft.ServerAddress(addr)
+}
+
+func (t *guardedTransport) AppendEntries(
+	id raft.ServerID, target raft.ServerAddress, request *raft.AppendEntriesRequest, reply *raft.AppendEntriesResponse,
+) error {
+	shorten(request)
+
+	return t.NetworkTransport.AppendEntries(id, target, request, reply)
+}
+
+func (t *guardedTransport) AppendEntriesPipeline(
+	id raft.ServerID, target raft.ServerAddress,
+) (raft.AppendPipeline, error) {
+	pipeline, err := t.NetworkTransport.AppendEntriesPipeline(id, target)
+
+	return shortPipeline{pipeline}, err
+}
+
+type shortPipeline struct{ raft.AppendPipeline }
+
+func (p shortPipeline) AppendEntries(
+	request *raft.AppendEntriesRequest, reply *raft.AppendEntriesResponse,
+) (raft.AppendFuture, error) {
+	shorten(request)
+
+	return p.AppendPipeline.AppendEntries(request, reply)
+}
+
+// shorten leaves out the entries that would take a message over maxMessage, but never the first one. Raft
+// looks at what request still holds once it is sent, and goes on from there.
+func shorten(request *raft.AppendEntriesRequest) {
+	size := 0
+	for i, entry := range request.Entries {
+		if size += len(entry.Data); size > maxMessage && i > 0 {
+			request.Entries = request.Entries[:i]
+
+			return
+		}
+	}
 }
 
 // Close is called twice, by Raft when it stops and by Node.Close.

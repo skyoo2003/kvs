@@ -24,7 +24,7 @@ Preconditions:
 - `P=${KVS_VERIFY_PORT:-17379}`, which node 0 is already holding.
 
 - **Version.** `$V cli version` and `$V cli -v` both print `verify-<run>`, the version `up` stamps in.
-- **Help.** `$V cli` and `$V cli --help` list `serve` and `version`. `$V cli serve --help` lists `--http-addr`, `--grpc-addr`, `--resp-addr`, `--data-dir`, `--raft-addr`, `--join` and `--node-id`.
+- **Help.** `$V cli` and `$V cli --help` list `serve`, `recover` and `version`. `$V cli serve --help` lists `--http-addr`, `--grpc-addr`, `--resp-addr`, `--data-dir`, `--raft-addr`, `--join` and `--node-id`.
 - **Unknown command.** `$V cli bogus` prints `unknown command "bogus" for "kvs"` and exits 1.
 - **Missing config.** `$V cli --config /nonexistent.yaml version` prints `no such file or directory` and exits 1.
 - **Flag refusal.** `$V cli serve --raft-addr 127.0.0.1:17999` prints `a cluster needs --data-dir` and exits 1.
@@ -38,5 +38,6 @@ Preconditions:
 
 - `$V cli serve` with settings that do work starts a real server on the default ports, 3456 and 3457
   on every interface, until the 10 second limit kills it with exit 124. Use `up` for a server that runs.
-- There is no password flag, on purpose. The password comes from `KVS_RESP_PASSWORD` or the config file.
+- There is no password flag, on purpose. The passwords come from `KVS_RESP_PASSWORD` and
+  `KVS_HTTP_GRPC_PASSWORD`, or the config file.
 - A released binary prints its release version, and a plain `make build` prints `dev`.

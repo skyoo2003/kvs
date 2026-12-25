@@ -90,9 +90,24 @@ func Ensure(dir string) error {
 		return fmt.Errorf("create data dir: %w", err)
 	}
 
-	path := filepath.Join(dir, FormatName)
+	outdated, err := inspect(dir)
+	if err != nil || !outdated {
+		return err
+	}
 
-	raw, err := readFormat(path)
+	return stamp(filepath.Join(dir, FormatName))
+}
+
+// Check is Ensure for somebody who only wants to look: it refuses the same directories and changes nothing.
+func Check(dir string) error {
+	_, err := inspect(dir)
+
+	return err
+}
+
+// inspect reports whether dir has yet to be stamped with Version, or why this build cannot use it.
+func inspect(dir string) (outdated bool, err error) {
+	raw, err := readFormat(filepath.Join(dir, FormatName))
 
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -101,38 +116,35 @@ func Ensure(dir string) error {
 		// exactly the silent failure this package exists to prevent.
 		found, dataErr := holdsData(dir)
 		if dataErr != nil {
-			return dataErr
+			return false, dataErr
 		}
 
 		if found {
-			return &FormatError{Dir: dir, Missing: true}
+			return false, &FormatError{Dir: dir, Missing: true}
 		}
 
-		return stamp(path)
+		return true, nil
 
 	case err != nil:
-		return fmt.Errorf("read data dir format: %w", err)
+		return false, fmt.Errorf("read data dir format: %w", err)
 	}
 
 	if len(raw) > maxFormatBytes {
 		// A file longer than the cap holds something other than a version, whatever its first
 		// bytes look like, so trusting the prefix would accept a directory on the strength of the
 		// part that happened to fit. Only that prefix is quoted back: the rest was never read.
-		return &FormatError{Dir: dir, Raw: strings.TrimSpace(string(raw[:maxFormatBytes])) + "..."}
+		return false, &FormatError{Dir: dir, Raw: strings.TrimSpace(string(raw[:maxFormatBytes])) + "..."}
 	}
 
 	text := strings.TrimSpace(string(raw))
 
 	found, convErr := strconv.Atoi(text)
 
-	switch {
-	case convErr != nil || found < oldestReadable || found > Version:
-		return &FormatError{Dir: dir, Raw: text}
-	case found < Version:
-		return stamp(path)
+	if convErr != nil || found < oldestReadable || found > Version {
+		return false, &FormatError{Dir: dir, Raw: text}
 	}
 
-	return nil
+	return found < Version, nil
 }
 
 // EnsureMode is Ensure for a node that keeps its data in one of LogName and RaftName. It refuses a directory
@@ -251,8 +263,7 @@ func writeAndSync(file *os.File, text string) error {
 // directory naming neither the old file nor the new one. It lives here because the directory is
 // this package's business, and two copies would be two places to fix.
 func SyncDir(dir string) error {
-	//nolint:gosec // The path is the data directory the operator named; that is the feature.
-	handle, err := os.Open(dir)
+	handle, err := openDirToSync(dir)
 	if err != nil {
 		return fmt.Errorf("open data dir: %w", err)
 	}
