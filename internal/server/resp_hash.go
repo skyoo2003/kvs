@@ -24,6 +24,7 @@ func respWriteHash(tx *kvs.Tx, key string) (map[string]string, kvs.Entry, error)
 	return hash, entry, nil
 }
 
+// cmdHSet handles HSET and HMSET, the older name for it, which answers OK rather than a count.
 func (c *respConn) cmdHSet(args [][]byte) error {
 	fields := args[2:]
 	if len(fields)%2 != 0 {
@@ -51,6 +52,10 @@ func (c *respConn) cmdHSet(args [][]byte) error {
 		return nil
 	}); err != nil {
 		return c.writeFailure(err)
+	}
+
+	if respUpper(args[0]) == respCmdHMSet {
+		return c.writer.WriteSimple(respOK)
 	}
 
 	return c.writer.WriteInt(added)
@@ -191,7 +196,14 @@ func (c *respConn) cmdHGetAll(args [][]byte) error {
 		return c.writeFailure(err)
 	}
 
-	return c.writer.WriteStrings(items)
+	if name == respCmdHKeys || name == respCmdHVals {
+		return c.writer.WriteStrings(items)
+	}
+	if err := c.writer.WriteMapHeader(len(items) / 2); err != nil {
+		return err
+	}
+
+	return c.writeBulkStrings(items...)
 }
 
 func (c *respConn) cmdHLen(args [][]byte) error {

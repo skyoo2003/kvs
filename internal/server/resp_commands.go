@@ -54,11 +54,13 @@ const (
 	respCmdType      = "TYPE"
 
 	respCmdHKeys            = "HKEYS"
+	respCmdHMSet            = "HMSET"
 	respCmdHVals            = "HVALS"
 	respCmdIncr             = "INCR"
 	respCmdLPop             = "LPOP"
 	respCmdSInter           = "SINTER"
 	respCmdSUnion           = "SUNION"
+	respCmdZRangeByScore    = "ZRANGEBYSCORE"
 	respCmdZRevRange        = "ZREVRANGE"
 	respCmdZRevRangeByScore = "ZREVRANGEBYSCORE"
 	respCmdZRevRank         = "ZREVRANK"
@@ -183,14 +185,14 @@ func respKeyspaceCommands() map[string]respCommand {
 		"DBSIZE":         {run: (*respConn).cmdDBSize, minArgs: 1, maxArgs: 1},
 		"DEL":            {run: (*respConn).cmdDel, minArgs: 2, maxArgs: -1},
 		respCmdExists:    {run: (*respConn).cmdExists, minArgs: 2, maxArgs: -1},
-		respCmdExpire:    {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: 3},
-		respCmdExpireAt:  {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: 3},
+		respCmdExpire:    {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: -1},
+		respCmdExpireAt:  {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: -1},
 		"FLUSHALL":       {run: (*respConn).cmdFlush, minArgs: 1, maxArgs: -1},
 		"FLUSHDB":        {run: (*respConn).cmdFlush, minArgs: 1, maxArgs: -1},
 		"KEYS":           {run: (*respConn).cmdKeys, minArgs: 2, maxArgs: 2},
 		respCmdPersist:   {run: (*respConn).cmdPersist, minArgs: 2, maxArgs: 2},
-		respCmdPExpire:   {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: 3},
-		respCmdPExpireAt: {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: 3},
+		respCmdPExpire:   {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: -1},
+		respCmdPExpireAt: {run: (*respConn).cmdExpire, minArgs: 3, maxArgs: -1},
 		respCmdPTTL:      {run: (*respConn).cmdTTL, minArgs: 2, maxArgs: 2},
 		"RANDOMKEY":      {run: (*respConn).cmdRandomKey, minArgs: 1, maxArgs: 1},
 		"RENAME":         {run: (*respConn).cmdRename, minArgs: 3, maxArgs: 3},
@@ -214,6 +216,7 @@ func respHashCommands() map[string]respCommand {
 		respCmdHKeys:   {run: (*respConn).cmdHGetAll, minArgs: 2, maxArgs: 2},
 		"HLEN":         {run: (*respConn).cmdHLen, minArgs: 2, maxArgs: 2},
 		"HMGET":        {run: (*respConn).cmdHMGet, minArgs: 3, maxArgs: -1},
+		respCmdHMSet:   {run: (*respConn).cmdHSet, minArgs: 4, maxArgs: -1},
 		"HSCAN":        {run: (*respConn).cmdHScan, minArgs: 3, maxArgs: -1},
 		"HSET":         {run: (*respConn).cmdHSet, minArgs: 4, maxArgs: -1},
 		"HSETNX":       {run: (*respConn).cmdHSetNX, minArgs: 4, maxArgs: 4},
@@ -264,12 +267,14 @@ func respZSetCommands() map[string]respCommand {
 		"ZCOUNT":                {run: (*respConn).cmdZCount, minArgs: 4, maxArgs: 4},
 		"ZINCRBY":               {run: (*respConn).cmdZIncrBy, minArgs: 4, maxArgs: 4},
 		"ZMSCORE":               {run: (*respConn).cmdZScore, minArgs: 3, maxArgs: -1},
-		"ZRANGE":                {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: 5},
-		"ZRANGEBYSCORE":         {run: (*respConn).cmdZRangeByScore, minArgs: 4, maxArgs: 5},
+		"ZPOPMIN":               {run: (*respConn).cmdZPopMin, minArgs: 2, maxArgs: -1},
+		"ZRANGE":                {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: -1},
+		respCmdZRangeByScore:    {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: -1},
 		"ZRANK":                 {run: (*respConn).cmdZRank, minArgs: 3, maxArgs: 3},
 		"ZREM":                  {run: (*respConn).cmdZRem, minArgs: 3, maxArgs: -1},
-		respCmdZRevRange:        {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: 5},
-		respCmdZRevRangeByScore: {run: (*respConn).cmdZRangeByScore, minArgs: 4, maxArgs: 5},
+		"ZREMRANGEBYSCORE":      {run: (*respConn).cmdZRemRangeByScore, minArgs: 4, maxArgs: 4},
+		respCmdZRevRange:        {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: -1},
+		respCmdZRevRangeByScore: {run: (*respConn).cmdZRange, minArgs: 4, maxArgs: -1},
 		respCmdZRevRank:         {run: (*respConn).cmdZRank, minArgs: 3, maxArgs: 3},
 		"ZSCAN":                 {run: (*respConn).cmdZScan, minArgs: 3, maxArgs: -1},
 		respCmdZScore:           {run: (*respConn).cmdZScore, minArgs: 3, maxArgs: 3},
@@ -290,7 +295,7 @@ var respConfigParams = map[string]string{
 }
 
 func (c *respConn) cmdPing(args [][]byte) error {
-	if c.subscribed() {
+	if c.pubSubOnly() {
 		// A subscribed connection answers with a two element array, so the reply is shaped
 		// like the pushed messages it gets interleaved with.
 		payload := ""
@@ -325,16 +330,22 @@ func (c *respConn) cmdQuit(_ [][]byte) error {
 
 // cmdCommand answers the COMMAND introspection family with an empty reply. Clients send
 // COMMAND DOCS while connecting and read an empty answer as "no hints available".
-func (c *respConn) cmdCommand(_ [][]byte) error {
+func (c *respConn) cmdCommand(args [][]byte) error {
+	if len(args) > 1 && respUpper(args[1]) == "DOCS" {
+		return c.writer.WriteMapHeader(0)
+	}
+
 	return c.writer.WriteArrayHeader(0)
 }
 
-// cmdHello reports the server handshake. kvs speaks RESP2 only, so a client asking for
-// RESP3 gets the NOPROTO reply that tells it to retry at a lower version.
+// cmdHello reports the server handshake, and switches the connection to the protocol version the client
+// asked for. The switch comes last, so a handshake that fails leaves the version as it was.
 func (c *respConn) cmdHello(args [][]byte) error {
+	version := c.writer.Protocol()
 	if len(args) > 1 {
-		version, err := strconv.Atoi(string(args[1]))
-		if err != nil || version != 2 {
+		var err error
+		version, err = strconv.Atoi(string(args[1]))
+		if err != nil || (version != resp.RESP2 && version != resp.RESP3) {
 			return c.writer.WriteError(respErrNoProto)
 		}
 	}
@@ -345,29 +356,40 @@ func (c *respConn) cmdHello(args [][]byte) error {
 		return c.writer.WriteError(respErrNoAuth)
 	}
 
-	// RESP2 has no map type, so the handshake map is sent as a flattened array.
-	if err := c.writer.WriteArrayHeader(14); err != nil {
+	c.writer.SetProtocol(version)
+
+	if err := c.writer.WriteMapHeader(7); err != nil {
 		return err
 	}
-
-	fields := []string{
-		"server", respServerName,
-		"version", respRedisVersion,
-		"proto", "2",
-		"id", strconv.FormatInt(c.id, 10),
-		"mode", respModeStandalone,
-		"role", c.server.replicationRole(),
+	if err := c.writeBulkStrings("server", respServerName, "version", respRedisVersion, "proto"); err != nil {
+		return err
 	}
-	for _, field := range fields {
-		if err := c.writer.WriteBulkString(field); err != nil {
-			return err
-		}
+	if err := c.writeHelloNumber(int64(version)); err != nil {
+		return err
 	}
-	if err := c.writer.WriteBulkString("modules"); err != nil {
+	if err := c.writeBulkStrings("id"); err != nil {
+		return err
+	}
+	if err := c.writeHelloNumber(c.id); err != nil {
+		return err
+	}
+	if err := c.writeBulkStrings(
+		"mode", respModeStandalone, "role", c.server.replicationRole(), "modules",
+	); err != nil {
 		return err
 	}
 
 	return c.writer.WriteArrayHeader(0)
+}
+
+// writeHelloNumber keeps the numbers of the handshake as strings in RESP2, as kvs has always sent them.
+// Redis sends integers in both, and a RESP3 client may count on it.
+func (c *respConn) writeHelloNumber(n int64) error {
+	if c.writer.Protocol() == resp.RESP3 {
+		return c.writer.WriteInt(n)
+	}
+
+	return c.writer.WriteBulkString(strconv.FormatInt(n, 10))
 }
 
 // applyHelloOptions handles the AUTH and SETNAME clauses HELLO accepts, which is how a
@@ -436,7 +458,7 @@ func (c *respConn) cmdClient(args [][]byte) error {
 
 		return c.writer.WriteSimple(respOK)
 	case respInfo:
-		return c.writer.WriteBulkString(fmt.Sprintf(
+		return c.writer.WriteText(fmt.Sprintf(
 			"id=%d addr=%s laddr=%s name=%s db=0",
 			c.id, c.netConn.RemoteAddr(), c.netConn.LocalAddr(), c.name,
 		))
@@ -516,7 +538,7 @@ func (c *respConn) cmdInfo(_ [][]byte) error {
 	}
 	lines = append(lines, "")
 
-	return c.writer.WriteBulkString(strings.Join(lines, respCRLF) + respCRLF)
+	return c.writer.WriteText(strings.Join(lines, respCRLF) + respCRLF)
 }
 
 // respUsedMemory is the heap held by objects, live ones and dead ones not yet swept, the closest
@@ -557,5 +579,9 @@ func (c *respConn) writeConfigGet(params [][]byte) error {
 		}
 	}
 
-	return c.writer.WriteStrings(pairs)
+	if err := c.writer.WriteMapHeader(len(pairs) / 2); err != nil {
+		return err
+	}
+
+	return c.writeBulkStrings(pairs...)
 }

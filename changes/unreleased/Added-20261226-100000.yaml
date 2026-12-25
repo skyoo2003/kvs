@@ -1,0 +1,5 @@
+kind: Added
+body: 'RESP3, so node-redis and valkey-glide connect without settings. go-redis and others that fell back to RESP2 now use it too, and raw replies, as from `Do()`, become maps and floats as with Redis. rueidis still needs `DisableCache: true`.'
+time: 2026-12-26T10:00:00.000000+09:00
+custom:
+  Issue: "339"

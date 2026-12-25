@@ -6,6 +6,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/skyoo2003/kvs/internal/resp"
 )
 
 // respUpper normalizes a command or option name for comparison.
@@ -39,19 +41,6 @@ func addOverflows(a, b int64) bool {
 	return (b > 0 && sum < a) || (b < 0 && sum > a)
 }
 
-// respFormatFloat renders a float the way Redis does: the shortest form that reads back
-// as the same number, with no exponent and no trailing zeros.
-func respFormatFloat(value float64) string {
-	switch {
-	case math.IsInf(value, 1):
-		return "inf"
-	case math.IsInf(value, -1):
-		return "-inf"
-	}
-
-	return strconv.FormatFloat(value, 'f', -1, 64)
-}
-
 // respParseFloat reads a float from a client or out of a stored value. The infinities are numbers here,
 // and NaN is not. Go also takes underscores between digits, which Redis does not.
 func respParseFloat(text string) (float64, error) {
@@ -71,7 +60,7 @@ func respAddFloat(current, delta float64) (string, error) {
 		return "", errRESPNotFinite
 	}
 
-	return respFormatFloat(sum), nil
+	return resp.FormatFloat(sum), nil
 }
 
 // respRange resolves an inclusive Redis index range against a container of size elements

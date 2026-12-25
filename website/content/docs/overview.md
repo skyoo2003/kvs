@@ -10,7 +10,7 @@ KVS is a lightweight key-value store and server written in Go. Import it as a li
 - **Key-value store** — thread-safe `Store` with `Get`, `Put`, `Delete`; in memory unless given a data directory
 - **HTTP server** — JSON REST API at `/v1/keys/{key}` with health check at `/healthz`
 - **gRPC server** — protobuf-based KV service with gRPC health checking
-- **Redis/Valkey API** — RESP2 server on `127.0.0.1:6379`, so `redis-cli` and `go-redis` connect directly; streams, blocking commands, and ACLs are not implemented
+- **Redis/Valkey API** — RESP2 and RESP3 server on `127.0.0.1:6379`, so `redis-cli`, `go-redis`, and `node-redis` connect directly; streams, blocking commands, and ACLs are not implemented
 - **Durability** — `--data-dir` appends every change to a log and replays it at startup, so the keyspace survives a restart
 - **Clustering** — `--raft-addr` joins a Raft cluster, so losing the leader costs an election rather than a person
 - **Cobra/Viper CLI** — `serve` command with configurable listen addresses

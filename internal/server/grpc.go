@@ -20,12 +20,14 @@ type kvStoreServer struct {
 	store *kvs.Store
 }
 
-func NewGRPCServer(store *kvs.Store) *grpc.Server {
+// NewGRPCServer creates a server backed by store, or by a fresh store when store is nil. An
+// empty password leaves the server open.
+func NewGRPCServer(store *kvs.Store, password string) *grpc.Server {
 	if store == nil {
 		store = kvs.NewStore()
 	}
 
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(requireGRPCPassword(password)...)
 	kvsv1.RegisterKVStoreServer(grpcServer, &kvStoreServer{store: store})
 
 	healthServer := grpchealth.NewServer()

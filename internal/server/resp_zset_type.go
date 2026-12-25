@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"sort"
 	"sync/atomic"
 )
 
@@ -71,6 +72,17 @@ func (z *respZSet) remove(member string) bool {
 	return true
 }
 
+// removeLowest drops the first count members of the sorted order, which stays right for the rest. Popping
+// a queue one member at a time would otherwise sort what is left of it every time.
+func (z *respZSet) removeLowest(count int) {
+	members := z.sorted()
+	for _, member := range members[:count] {
+		delete(z.scores, member)
+	}
+	rest := members[count:]
+	z.order.Store(&rest)
+}
+
 // sorted returns the members ordered by score, and by member name where scores tie, which is
 // the order Redis defines.
 func (z *respZSet) sorted() []string {
@@ -92,6 +104,15 @@ func (z *respZSet) sorted() []string {
 	z.order.Store(&members)
 
 	return members
+}
+
+// between returns the members whose scores lie in the range, in the sorted order.
+func (z *respZSet) between(low, high respScoreBound) []string {
+	members := z.sorted()
+	from := sort.Search(len(members), func(i int) bool { return low.atLeast(z.scores[members[i]]) })
+	to := sort.Search(len(members), func(i int) bool { return !high.atMost(z.scores[members[i]]) })
+
+	return members[min(from, to):to]
 }
 
 // reversed returns the member order highest first. It copies, because the cached order must

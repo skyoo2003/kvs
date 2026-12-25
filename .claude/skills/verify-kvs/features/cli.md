@@ -38,5 +38,6 @@ Preconditions:
 
 - `$V cli serve` with settings that do work starts a real server on the default ports, 3456 and 3457
   on every interface, until the 10 second limit kills it with exit 124. Use `up` for a server that runs.
-- There is no password flag, on purpose. The password comes from `KVS_RESP_PASSWORD` or the config file.
+- There is no password flag, on purpose. The passwords come from `KVS_RESP_PASSWORD` and
+  `KVS_HTTP_GRPC_PASSWORD`, or the config file.
 - A released binary prints its release version, and a plain `make build` prints `dev`.

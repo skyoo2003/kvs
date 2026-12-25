@@ -14,7 +14,7 @@ and serves the same keyspace over HTTP and gRPC.
 - **Key-value store** — thread-safe `Store` with `Get`, `Put`, `Delete`; in memory unless given a data directory
 - **HTTP server** — JSON REST API at `/v1/keys/{key}` with health check at `/healthz`
 - **gRPC server** — protobuf-based KV service with gRPC health checking
-- **Redis/Valkey API** — RESP2 server on `127.0.0.1:6379`, so `redis-cli` and `go-redis` connect directly; streams, blocking commands, and ACLs are not implemented
+- **Redis/Valkey API** — RESP2 and RESP3 server on `127.0.0.1:6379`, so `redis-cli`, `go-redis`, and `node-redis` connect directly; streams, blocking commands, and ACLs are not implemented
 - **Durability** — `--data-dir` appends every change to a log and replays it at startup, so the keyspace survives a restart
 - **Clustering** — `--raft-addr` joins a Raft cluster, so losing the leader costs an election rather than a person
 - **Cobra/Viper CLI** — `serve` command with configurable listen addresses
@@ -99,7 +99,8 @@ $ curl http://localhost:3456/v1/keys/mykey
 ```
 
 The RESP listener binds `127.0.0.1:6379` by default and takes a password from
-`KVS_RESP_PASSWORD`. See the [Redis API docs](https://skyoo2003.github.io/kvs/docs/redis-api/)
+`KVS_RESP_PASSWORD`. That one does not cover HTTP and gRPC, which take theirs from
+`KVS_HTTP_GRPC_PASSWORD`. See the [Redis API docs](https://skyoo2003.github.io/kvs/docs/redis-api/)
 for the supported command list.
 
 ### Durability
@@ -180,8 +181,8 @@ each of these, and what to do about them.
 
 What `v1` promises not to break, and what it deliberately leaves out, is on the
 [compatibility page](https://skyoo2003.github.io/kvs/docs/compatibility/). Read it before
-pinning kvs, and before opening a port: kvs has no authorization and no TLS, only the RESP
-listener can be given a password, and HTTP and gRPC listen on every interface by default.
+pinning kvs, and before opening a port: kvs has no authorization and no TLS, no listener
+asks for a password until you set one, and HTTP and gRPC listen on every interface by default.
 
 ## Documentation
 
