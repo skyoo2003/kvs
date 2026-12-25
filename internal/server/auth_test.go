@@ -1,10 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/redis/go-redis/v9"
@@ -220,5 +224,54 @@ func TestPasswordCoversWhatIsAddedLater(t *testing.T) {
 		if status.Code(err) != want {
 			t.Errorf("stream with password %q error = %v, want %v", sent, err, want)
 		}
+	}
+}
+
+func TestRunWarnsWhenOnlyRESPHasAPassword(t *testing.T) {
+	const loopback, everywhere = "127.0.0.1:0", "0.0.0.0:0"
+
+	for _, tt := range []struct {
+		name                   string
+		respPassword, password string
+		httpAddr, grpcAddr     string
+		want                   []string
+	}{
+		{"both reachable", testRESPPassword, "", everywhere, everywhere, []string{"HTTP on", "gRPC on"}},
+		{"HTTP reachable", testRESPPassword, "", everywhere, loopback, []string{"HTTP on"}},
+		{"gRPC reachable", testRESPPassword, "", loopback, everywhere, []string{"gRPC on"}},
+		{"neither reachable", testRESPPassword, "", loopback, loopback, nil},
+		{"both have a password", testRESPPassword, testHTTPGRPCPassword, everywhere, everywhere, nil},
+		{"no password at all", "", "", everywhere, everywhere, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var logged bytes.Buffer
+			log.SetOutput(&logged)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+			// Run binds the listeners and warns before it looks at ctx, then stops at once.
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			cfg := Config{
+				HTTPAddr: tt.httpAddr, GRPCAddr: tt.grpcAddr,
+				RESPPassword: tt.respPassword, HTTPGRPCPassword: tt.password,
+			}
+			if err := Run(ctx, cfg, kvs.NewStore()); err != nil {
+				t.Fatalf("Run() error = %v", err)
+			}
+
+			lines := 0
+			if len(tt.want) > 0 {
+				lines = 1
+			}
+			if got := strings.Count(logged.String(), "resp_password"); got != lines {
+				t.Fatalf("Run() warned %d times, want %d: %s", got, lines, &logged)
+			}
+			for _, name := range []string{"HTTP on", "gRPC on"} {
+				want := strings.Contains(strings.Join(tt.want, ","), name)
+				if got := strings.Contains(logged.String(), name); got != want {
+					t.Errorf("warning names %q = %v, want %v: %s", name, got, want, &logged)
+				}
+			}
+		})
 	}
 }

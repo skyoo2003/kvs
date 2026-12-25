@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"crypto/subtle"
+	"log"
+	"net"
 	"net/http"
 	"strings"
 
@@ -87,4 +89,35 @@ func requireGRPCPassword(password string) []grpc.ServerOption {
 			return handler(srv, stream)
 		}),
 	}
+}
+
+// warnUnprotected tells an operator who set a RESP password that it does not cover HTTP and gRPC, when
+// another machine could reach either.
+//
+//nolint:gocritic // Settings read once at startup; a pointer would only invite mutation.
+func warnUnprotected(cfg Config, listeners Listeners) {
+	if cfg.RESPPassword == "" || cfg.HTTPGRPCPassword != "" {
+		return
+	}
+
+	var open []string
+	if !isLoopback(listeners.HTTP.Addr()) {
+		open = append(open, "HTTP on "+listeners.HTTP.Addr().String())
+	}
+	if !isLoopback(listeners.GRPC.Addr()) {
+		open = append(open, "gRPC on "+listeners.GRPC.Addr().String())
+	}
+	if len(open) == 0 {
+		return
+	}
+
+	log.Printf("kvs: resp_password does not protect %s: anyone who can connect there can read and change "+
+		"the same data; set http_grpc_password (KVS_HTTP_GRPC_PASSWORD), or listen on 127.0.0.1",
+		strings.Join(open, " or "))
+}
+
+func isLoopback(addr net.Addr) bool {
+	tcp, ok := addr.(*net.TCPAddr)
+
+	return ok && tcp.IP.IsLoopback()
 }

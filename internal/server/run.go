@@ -102,6 +102,8 @@ func Run(ctx context.Context, cfg Config, store *kvs.Store) error {
 		return err
 	}
 
+	warnUnprotected(cfg, listeners)
+
 	return runListeners(ctx, store, listeners, cfg.RESPPassword, cfg.HTTPGRPCPassword, membership(node))
 }
 
