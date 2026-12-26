@@ -437,3 +437,19 @@ func TestRESPCloseReleasesListener(t *testing.T) {
 		t.Fatal("Serve() is still blocked in Accept after Close")
 	}
 }
+
+// A web page can make a browser send a request to this port. Its lines arrive as inline commands, so the
+// body would run as whatever it says.
+func TestRESPHangsUpOnHTTP(t *testing.T) {
+	for _, request := range []string{"POST / HTTP/1.1", "host: 127.0.0.1:6379"} {
+		t.Run(request, func(t *testing.T) {
+			store := kvs.NewStore()
+			client := newRESPClient(t, store)
+
+			client.writeRaw(request + respCRLF + "SET written byhttp" + respCRLF)
+			client.expectEOF()
+
+			newRESPClient(t, store).do("$-1"+respCRLF, "GET", "written")
+		})
+	}
+}

@@ -1,0 +1,5 @@
+kind: Security
+body: 'The Redis port hangs up on HTTP requests, as Redis does. Without a password, a web page open on the same machine could have run commands through one.'
+time: 2026-12-26T19:40:20.000000+09:00
+custom:
+  Issue: "351"
