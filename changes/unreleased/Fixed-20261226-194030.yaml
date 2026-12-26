@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'SCAN, HSCAN, SSCAN and ZSCAN take a COUNT of any size. A huge one used to end the connection when it continued a scan.'
+time: 2026-12-26T19:40:30.000000+09:00
+custom:
+  Issue: "352"
