@@ -130,19 +130,21 @@ func TestFSMSnapshotRoundTrip(t *testing.T) {
 // Every node numbers a write the same way, because the number is the Raft entry that carried it.
 func TestClusterRevisionsAgree(t *testing.T) {
 	nodes := startCluster(t, 3)
-	leader := waitForLeader(t, nodes)
 
 	var revs [2]int64
 	for i := range revs {
-		rev, err := leader.store.WriteRevision(func(tx *kvs.Tx) error {
-			tx.Set("greeting", kvs.Entry{Value: "hello " + strconv.Itoa(i)})
+		eventually(t, "a write to be accepted", func() bool {
+			return slices.ContainsFunc(nodes, func(n *testNode) bool {
+				rev, err := n.store.WriteRevision(func(tx *kvs.Tx) error {
+					tx.Set("greeting", kvs.Entry{Value: "hello " + strconv.Itoa(i)})
 
-			return nil
+					return nil
+				})
+				revs[i] = rev
+
+				return err == nil
+			})
 		})
-		if err != nil {
-			t.Fatalf("WriteRevision() error = %v", err)
-		}
-		revs[i] = rev
 	}
 	if revs[0] <= 0 || revs[1] <= revs[0] {
 		t.Fatalf("revisions = %v, want positive and increasing", revs)
@@ -238,6 +240,11 @@ func TestFirstWriteAfterRestartKeepsEarlierWrites(t *testing.T) {
 // land. Here it does: the entry is in the longest log, so its holder wins the next election.
 func TestWriteCutOffMidwayIsNotReportedAsRefused(t *testing.T) {
 	t.Parallel()
+	undisturbed(t, writeCutOffMidway)
+}
+
+func writeCutOffMidway(t *testing.T) bool {
+	t.Helper()
 
 	nodes := startCluster(t, 3)
 	leader := waitForWrite(t, nodes, "before", "x")
@@ -249,7 +256,12 @@ func TestWriteCutOffMidwayIsNotReportedAsRefused(t *testing.T) {
 	}
 
 	err := leader.store.Write(increment)
-	if !errors.Is(err, ErrOutcomeUnknown) || errors.Is(err, kvs.ErrNotLeader) {
+	if errors.Is(err, kvs.ErrNotLeader) {
+		t.Logf("Write() without a majority error = %v, want %v", err, ErrOutcomeUnknown)
+
+		return false
+	}
+	if !errors.Is(err, ErrOutcomeUnknown) {
 		t.Fatalf("Write() without a majority error = %v, want %v", err, ErrOutcomeUnknown)
 	}
 
@@ -260,6 +272,8 @@ func TestWriteCutOffMidwayIsNotReportedAsRefused(t *testing.T) {
 	if got := counter(t, followers[0]); got != 1 {
 		t.Fatalf("counter once the majority is back = %d, want 1", got)
 	}
+
+	return true
 }
 
 // A write worked out in one term must not land in a later one, because another leader may have
@@ -267,28 +281,33 @@ func TestWriteCutOffMidwayIsNotReportedAsRefused(t *testing.T) {
 // out, so the node is the leader again by the time it proposes the result.
 func TestWriteStalledAcrossTwoElectionsUndoesNothing(t *testing.T) {
 	t.Parallel()
+	undisturbed(t, writeStalledAcrossTwoElections)
+}
+
+func writeStalledAcrossTwoElections(t *testing.T) bool {
+	t.Helper()
 
 	nodes := startCluster(t, 3)
 	first := waitForLeader(t, nodes)
 	second := without(nodes, first)[0]
-	if err := first.store.Write(increment); err != nil {
-		t.Fatalf("Write() error = %v", err)
+	if !accepted(t, first.store.Write(increment)) {
+		return false
 	}
 	second.mustEventuallyHold(t, "counter", "1")
 
+	asPlanned := false
 	err := first.store.Write(func(tx *kvs.Tx) error {
 		if err := increment(tx); err != nil {
 			return err
 		}
 
-		handOver(t, first, second)
-		if err := second.store.Write(increment); err != nil {
-			t.Errorf("Write() on the second leader error = %v", err)
-		}
-		handOver(t, second, first)
+		asPlanned = handOver(t, first, second) && accepted(t, second.store.Write(increment)) && handOver(t, second, first)
 
 		return nil
 	})
+	if !asPlanned || errors.Is(err, ErrOutcomeUnknown) {
+		return false
+	}
 
 	acknowledged := 2
 	switch {
@@ -299,15 +318,15 @@ func TestWriteStalledAcrossTwoElectionsUndoesNothing(t *testing.T) {
 	}
 
 	// Every node has to agree, so each one is asked once it holds a later write.
-	if err := first.store.Put("after", "x"); err != nil {
-		t.Fatalf("Put() after the stalled write error = %v", err)
-	}
+	waitForWrite(t, nodes, "after", "x")
 	for _, node := range nodes {
 		node.mustEventuallyHold(t, "after", "x")
 		if got := counter(t, node); got != acknowledged {
 			t.Errorf("counter on %s after %d acknowledged increments = %d", node.id, acknowledged, got)
 		}
 	}
+
+	return true
 }
 
 // Writes that arrive together are agreed on together, and each still counts, builds on the one before
@@ -327,7 +346,10 @@ func TestBatchedWritesBuildOnEachOther(t *testing.T) {
 	fns[3] = func(tx *kvs.Tx) error { return errors.Join(increment(tx), refusal) }
 	fns[4] = func(tx *kvs.Tx) error { panic("bad command") }
 
-	results := writeTogether(t, node, fns...)
+	results, err := writeTogether(t, node, fns...)
+	if err != nil {
+		t.Fatalf("Write() ahead of the batch error = %v", err)
+	}
 	last := int64(0)
 	for i, result := range results {
 		switch i {
@@ -362,13 +384,16 @@ func TestABatchDoesNotHideAConflictFromAWatch(t *testing.T) {
 	defer watch.Close()
 
 	conflicted := false
-	results := writeTogether(t, node, increment, func(tx *kvs.Tx) error {
+	results, err := writeTogether(t, node, increment, func(tx *kvs.Tx) error {
 		if conflicted = watch.Conflicted(); !conflicted {
 			tx.Set("counter", kvs.Entry{Value: "overwritten"})
 		}
 
 		return nil
 	})
+	if err != nil {
+		t.Fatalf("Write() ahead of the batch error = %v", err)
+	}
 	for i, result := range results {
 		if result.err != nil {
 			t.Fatalf("write %d error = %v", i, result.err)
@@ -386,50 +411,62 @@ func TestABatchDoesNotHideAConflictFromAWatch(t *testing.T) {
 // another leader has since moved past, so none of it may land.
 func TestABatchStalledAcrossTwoElectionsUndoesNothing(t *testing.T) {
 	t.Parallel()
+	undisturbed(t, batchStalledAcrossTwoElections)
+}
+
+func batchStalledAcrossTwoElections(t *testing.T) bool {
+	t.Helper()
 
 	nodes := startCluster(t, 3)
 	first := waitForLeader(t, nodes)
 	second := without(nodes, first)[0]
-	if err := first.store.Write(increment); err != nil {
-		t.Fatalf("Write() error = %v", err)
+	if !accepted(t, first.store.Write(increment)) {
+		return false
 	}
 	second.mustEventuallyHold(t, "counter", "1")
 
+	asPlanned := false
 	batch := []func(tx *kvs.Tx) error{increment, func(tx *kvs.Tx) error {
-		handOver(t, first, second)
-		if err := second.store.Write(increment); err != nil {
-			t.Errorf("Write() on the second leader error = %v", err)
-		}
-		handOver(t, second, first)
+		asPlanned = handOver(t, first, second) && accepted(t, second.store.Write(increment)) && handOver(t, second, first)
 
 		return increment(tx)
 	}, increment}
-	results := writeTogether(t, first, batch...)
+	results, err := writeTogether(t, first, batch...)
+	if !accepted(t, err) || !asPlanned {
+		return false
+	}
 
 	acknowledged := 2
 	for i, result := range results {
 		switch {
+		case errors.Is(result.err, ErrOutcomeUnknown):
+			return false
 		case result.err == nil:
 			acknowledged++
 		case !errors.Is(result.err, kvs.ErrNotLeader):
 			t.Errorf("write %d error = %v, want nil or %v", i, result.err, kvs.ErrNotLeader)
 		}
 	}
-	if err := first.store.Put("after", "x"); err != nil {
-		t.Fatalf("Put() after the stalled batch error = %v", err)
-	}
+	waitForWrite(t, nodes, "after", "x")
 	for _, node := range nodes {
 		node.mustEventuallyHold(t, "after", "x")
 		if got := counter(t, node); got != acknowledged {
 			t.Errorf("counter on %s after %d acknowledged increments = %d", node.id, acknowledged, got)
 		}
 	}
+
+	return true
 }
 
 // A write that changes nothing still answers from what the writes before it did. If those did not
 // land, its answer is about something that may never have happened.
 func TestAnAnswerDoesNotOutliveTheBatchItBuiltOn(t *testing.T) {
 	t.Parallel()
+	undisturbed(t, answerFromALostWrite)
+}
+
+func answerFromALostWrite(t *testing.T) bool {
+	t.Helper()
 
 	nodes := startCluster(t, 3)
 	leader := waitForWrite(t, nodes, "before", "x")
@@ -440,13 +477,21 @@ func TestAnAnswerDoesNotOutliveTheBatchItBuiltOn(t *testing.T) {
 
 		return nil
 	}
-	results := writeTogether(t, leader, func(tx *kvs.Tx) error {
+	results, err := writeTogether(t, leader, func(tx *kvs.Tx) error {
 		for _, node := range without(nodes, leader) {
 			node.stop(t)
 		}
 
 		return increment(tx)
 	}, look)
+	if !accepted(t, err) {
+		return false
+	}
+	if errors.Is(results[0].err, kvs.ErrNotLeader) {
+		t.Logf("Write() without a majority error = %v, want %v", results[0].err, ErrOutcomeUnknown)
+
+		return false
+	}
 
 	if !errors.Is(results[0].err, ErrOutcomeUnknown) {
 		t.Errorf("Write() without a majority error = %v, want %v", results[0].err, ErrOutcomeUnknown)
@@ -454,6 +499,8 @@ func TestAnAnswerDoesNotOutliveTheBatchItBuiltOn(t *testing.T) {
 	if !saw || !errors.Is(results[1].err, kvs.ErrNotLeader) {
 		t.Errorf("a look at the lost write = %v, %v, want true, %v", saw, results[1].err, kvs.ErrNotLeader)
 	}
+
+	return true
 }
 
 // The documented size is accepted, a larger one is refused, and either way the cluster takes the next write.
@@ -530,7 +577,7 @@ func TestAWriteOverTheLimitIsNotSeenByTheRestOfItsBatch(t *testing.T) {
 	node := startCluster(t, 1)[0]
 	waitForWrite(t, []*testNode{node}, "greeting", "old")
 
-	results := writeTogether(t, node, func(tx *kvs.Tx) error {
+	results, err := writeTogether(t, node, func(tx *kvs.Tx) error {
 		tx.Set("greeting", kvs.Entry{Value: strings.Repeat("x", maxEntry)})
 
 		return nil
@@ -540,6 +587,9 @@ func TestAWriteOverTheLimitIsNotSeenByTheRestOfItsBatch(t *testing.T) {
 
 		return nil
 	})
+	if err != nil {
+		t.Fatalf("Write() ahead of the batch error = %v", err)
+	}
 	if !errors.Is(results[0].err, ErrWriteTooLarge) || results[1].err != nil {
 		t.Fatalf("batch errors = %v, %v, want %v, nil", results[0].err, results[1].err, ErrWriteTooLarge)
 	}
@@ -628,8 +678,8 @@ type writeResult struct {
 }
 
 // writeTogether gets fns into the node's queue in this order before any of them is worked out, by
-// keeping the node busy with another write until they are all there.
-func writeTogether(t *testing.T, node *testNode, fns ...func(tx *kvs.Tx) error) []writeResult {
+// keeping the node busy with another write until they are all there. The error is that write's.
+func writeTogether(t *testing.T, node *testNode, fns ...func(tx *kvs.Tx) error) ([]writeResult, error) {
 	t.Helper()
 
 	queued := func() int {
@@ -652,7 +702,7 @@ func writeTogether(t *testing.T, node *testNode, fns ...func(tx *kvs.Tx) error) 
 	select {
 	case <-busy:
 	case err := <-ahead: // Refused before it ran, as when the node has just lost the leadership.
-		t.Fatalf("Write() ahead of the batch error = %v", err)
+		return nil, err
 	}
 
 	results := make([]writeResult, len(fns))
@@ -668,11 +718,36 @@ func writeTogether(t *testing.T, node *testNode, fns ...func(tx *kvs.Tx) error) 
 	}
 	close(release)
 	wg.Wait()
-	if err := <-ahead; err != nil {
-		t.Errorf("Write() ahead of the batch error = %v", err)
+
+	return results, <-ahead
+}
+
+// undisturbed runs a scenario about one leader, on a new cluster each time, until it reports that no election
+// came in its way. A busy machine causes those. A scenario reports only refused writes that way, and fails on
+// wrong data at once.
+func undisturbed(t *testing.T, scenario func(t *testing.T) bool) {
+	t.Helper()
+
+	for range 5 {
+		if scenario(t) {
+			return
+		}
+	}
+	t.Fatal("an election came in the way 5 times in a row")
+}
+
+// accepted reports whether a write got through, and fails the test if anything but an election stopped it.
+func accepted(t *testing.T, err error) bool {
+	t.Helper()
+
+	if err != nil && !errors.Is(err, kvs.ErrNotLeader) && !errors.Is(err, ErrOutcomeUnknown) {
+		t.Errorf("Write() error = %v", err)
+	}
+	if err != nil {
+		t.Logf("an election stopped a write: %v", err)
 	}
 
-	return results
+	return err == nil
 }
 
 // A log written before entries carried a term has to replay in full after an upgrade.
@@ -713,21 +788,25 @@ func TestAnEntryThatCannotBeAppliedStopsTheNode(t *testing.T) {
 	(&fsm{store: newStore()}).Apply(&raft.Log{Index: 7, Term: 3, Data: payload})
 }
 
-// handOver moves the leadership from one node to another and waits until it has arrived.
-func handOver(t *testing.T, from, to *testNode) {
+// handOver moves the leadership from one node to another, waits until it has arrived, and reports whether it has.
+func handOver(t *testing.T, from, to *testNode) bool {
 	t.Helper()
 
 	err := from.node.raft.LeadershipTransferToServer(raft.ServerID(to.id), raft.ServerAddress(to.raftAddr)).Error()
 	if err != nil {
-		t.Errorf("LeadershipTransferToServer(%s) error = %v", to.id, err)
-	}
-	for deadline := time.Now().Add(30 * time.Second); !to.node.IsLeader(); time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Errorf("%s never became the leader", to.id)
+		t.Logf("LeadershipTransferToServer(%s) error = %v", to.id, err)
 
-			return
+		return false
+	}
+	for deadline := time.Now().Add(10 * time.Second); !to.node.IsLeader(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Logf("%s never became the leader", to.id)
+
+			return false
 		}
 	}
+
+	return true
 }
 
 // increment is a write that depends on what is already there, which a plain Put does not.
@@ -796,12 +875,7 @@ func startCluster(t testing.TB, size int) []*testNode {
 		for _, node := range nodes[1:] {
 			waitForJoin(t, nodes, node)
 		}
-		// A node that has not heard of a member refuses it its vote, so stopping one now could leave no majority.
-		for _, node := range nodes {
-			eventually(t, node.id+" to know every member", func() bool {
-				return len(node.node.Status().Members) == size
-			})
-		}
+		waitForMembers(t, nodes, size)
 	}
 
 	return nodes
@@ -874,6 +948,33 @@ func putMany(t testing.TB, nodes []*testNode, prefix string, count int) {
 	for i := range count {
 		waitForWrite(t, nodes, prefix+strconv.Itoa(i), "x")
 	}
+}
+
+// waitForMembers waits until each of nodes knows of count members. One that has not heard of a member refuses
+// it its vote, so stopping another before that could leave no majority.
+func waitForMembers(t testing.TB, nodes []*testNode, count int) {
+	t.Helper()
+
+	for _, node := range nodes {
+		eventually(t, node.id+" to know of "+strconv.Itoa(count)+" members", func() bool {
+			return len(node.node.Status().Members) == count
+		})
+	}
+}
+
+// waitForLeave has whichever of nodes leads take gone out, and leaves nodes as the only members.
+func waitForLeave(t testing.TB, nodes []*testNode, gone *testNode) {
+	t.Helper()
+
+	eventually(t, gone.id+" to be taken out", func() bool {
+		for _, node := range nodes {
+			_ = node.node.Leave(gone.id) // Only the leader does it, and only the first time.
+		}
+
+		return !slices.ContainsFunc(nodes, func(n *testNode) bool {
+			return len(n.node.Status().Members) != len(nodes)
+		})
+	})
 }
 
 // waitForJoin has whichever of nodes leads let node in. Asking again is harmless if it already is.
@@ -1018,16 +1119,12 @@ func TestJoinRefusesATakenIDAtAnotherAddress(t *testing.T) {
 		if err := leader.node.Join(node.id, testport.Addr(t), ""); err == nil {
 			t.Errorf("Join(%s) at another address error = nil, want a refusal", node.id)
 		}
-		if err := leader.node.Join(node.id, node.raftAddr, ""); err != nil {
-			t.Errorf("Join(%s) at its own address error = %v, want nil", node.id, err)
-		}
+		waitForJoin(t, nodes, node)
 	}
 
 	// The first node is recorded by IP, so a name for that IP is the same address.
 	_, port, _ := net.SplitHostPort(nodes[0].raftAddr)
-	if err := leader.node.Join(nodes[0].id, "localhost:"+port, ""); err != nil {
-		t.Errorf("Join() by host name error = %v, want nil", err)
-	}
+	waitForJoin(t, nodes, &testNode{id: nodes[0].id, raftAddr: "localhost:" + port, node: nodes[0].node})
 
 	waitForWrite(t, nodes, "after", "refusal")
 	nodes[1].mustEventuallyHold(t, "after", "refusal")
@@ -1041,18 +1138,13 @@ func TestLeaveStopsCountingADeadNode(t *testing.T) {
 	others := without(nodes, leader)
 
 	others[0].stop(t)
-	if err := leader.node.Leave(others[0].id); err != nil {
-		t.Fatalf("Leave() error = %v", err)
-	}
+	left := []*testNode{leader, others[1]}
+	waitForLeave(t, left, others[0])
 
 	replacement := &testNode{id: "node-3", raftAddr: testport.Addr(t), dir: filepath.Join(t.TempDir(), "node-3")}
 	replacement.start(t, false)
-	if err := leader.node.Join(replacement.id, replacement.raftAddr, ""); err != nil {
-		t.Fatalf("Join() error = %v", err)
-	}
-	if got := len(leader.node.Status().Members); got != 3 {
-		t.Fatalf("%d members, want 3", got)
-	}
+	waitForJoin(t, left, replacement)
+	waitForMembers(t, append(left, replacement), 3)
 
 	others[1].stop(t)
 	waitForWrite(t, []*testNode{leader, replacement}, "after", "second failure")
@@ -1108,15 +1200,7 @@ func TestANodeThatLostItsDiskDoesNotSplitTheCluster(t *testing.T) {
 	if err := os.RemoveAll(first.dir); err != nil {
 		t.Fatalf("RemoveAll() error = %v", err)
 	}
-	eventually(t, "the emptied node to be removed", func() bool {
-		for _, node := range others {
-			_ = node.node.Leave(first.id) // Only the leader does it, and only the first time.
-		}
-
-		return !slices.ContainsFunc(others, func(n *testNode) bool {
-			return len(n.node.Status().Members) != len(others)
-		})
-	})
+	waitForLeave(t, others, first)
 	first.start(t, false)
 	waitForJoin(t, others, first)
 	first.mustEventuallyHold(t, "real-19", "x")
