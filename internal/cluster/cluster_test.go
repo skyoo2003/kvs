@@ -1156,6 +1156,25 @@ func TestANodeThatLostItsDiskIsTakenBackByARunningCluster(t *testing.T) {
 	}
 }
 
+// The running cluster may reach the emptied node after it found its disk empty and before it bootstraps.
+func TestANodeTakenBackBeforeItBootstrapsStaysInItsCluster(t *testing.T) {
+	t.Parallel()
+
+	nodes := startCluster(t, 2)
+	leader, taken := waitForLeader(t, nodes), nodes[1]
+	cfg := Config{NodeID: taken.id, Bootstrap: true}
+	// The empty stores are what the node saw when it looked.
+	err := taken.node.bootstrapIfAsked(cfg, raft.ServerID(taken.id), raft.NewInmemStore(), raft.NewInmemSnapshotStore())
+	if err != nil {
+		t.Fatalf("bootstrapIfAsked() error = %v", err)
+	}
+
+	if err := leader.store.Put("after", "x"); err != nil {
+		t.Fatalf("Put() error = %v", err)
+	}
+	taken.mustEventuallyHold(t, "after", "x")
+}
+
 func TestLeaveRefusals(t *testing.T) {
 	nodes := startCluster(t, 2)
 	leader := waitForLeader(t, nodes)

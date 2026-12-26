@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A first node that lost its disk no longer fails to start with "bootstrap only works on new clusters" when its running cluster reaches it while it starts.'
+time: 2026-12-26T17:35:00.000000+09:00
+custom:
+  Issue: "345"

@@ -259,7 +259,8 @@ func (n *Node) bootstrapIfAsked(
 		ID:      id,
 		Address: n.transport.LocalAddr(),
 	}}})
-	if err := future.Error(); err != nil {
+	// A cluster that still counts this node may have reached it since the check above, and has taken it back.
+	if err := future.Error(); err != nil && !errors.Is(err, raft.ErrCantBootstrap) {
 		return fmt.Errorf("bootstrap cluster: %w", err)
 	}
 
