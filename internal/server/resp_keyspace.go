@@ -607,7 +607,7 @@ func respScanNames(names []string, after string, resumed bool, opts respScanOpti
 		}
 	}
 
-	end := min(start+opts.count, len(names))
+	end := start + min(opts.count, len(names)-start)
 	page := respScanPage{done: end >= len(names)}
 	if end > start {
 		page.resumeAfter = names[end-1]
