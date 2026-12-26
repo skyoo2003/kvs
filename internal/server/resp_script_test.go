@@ -375,3 +375,28 @@ func TestRESPEvalRequiresAuth(t *testing.T) {
 	client.do("+OK"+respCRLF, respCmdAuth, "s3cret")
 	client.do(":1"+respCRLF, respCmdEval, "return 1", "0")
 }
+
+// The compiler calls itself for every nested expression, and a stack that runs out ends the process.
+func TestRESPScriptSourceIsLimited(t *testing.T) {
+	client := newRESPClient(t, kvs.NewStore())
+	longest := "return " + strings.Repeat("#", 128*1024-len("return ''")) + "''"
+	tooLong := longest + " "
+
+	client.do("$40"+respCRLF+respScriptHash(longest)+respCRLF, "SCRIPT", "LOAD", longest)
+	for _, tt := range []struct {
+		want string
+		args []string
+	}{
+		{"longer than 128 KiB", []string{"SCRIPT", "LOAD", tooLong}},
+		{"longer than 128 KiB", []string{"EVAL", tooLong, "0"}},
+		{"longer than 16 KiB", []string{"EVAL", "return {err = select(2, loadstring(('#'):rep(2e7)))}", "0"}},
+		{"longer than 16 KiB", []string{"EVAL", "return load(function() return ('#'):rep(1000) end)", "0"}},
+	} {
+		if line := client.readLineFor(tt.args...); !strings.Contains(line, tt.want) {
+			t.Errorf("%.60q = %.200q, want %q", tt.args, line, tt.want)
+		}
+	}
+
+	client.do(":3"+respCRLF, "EVAL", "local pieces = {'return ', '2'} "+
+		"return loadstring('return 1')() + load(function() return table.remove(pieces, 1) end)()", "0")
+}
