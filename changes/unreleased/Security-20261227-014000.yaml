@@ -1,5 +1,0 @@
-kind: Security
-body: 'A script may be 128 KiB long, and what it compiles with loadstring or load 16 KiB. A short script that built a long source ended the whole process, HTTP and gRPC included.'
-time: 2026-12-27T01:40:00.000000+09:00
-custom:
-  Issue: "354"
