@@ -1,0 +1,5 @@
+kind: Security
+body: 'A Lua pattern in a script may have 32 captures, as in Redis. One with millions of them ended the whole process, HTTP and gRPC included.'
+time: 2026-12-26T19:40:10.000000+09:00
+custom:
+  Issue: "350"

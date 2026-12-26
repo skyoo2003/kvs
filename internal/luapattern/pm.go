@@ -1,8 +1,10 @@
 // Package luapattern matches Lua patterns, and stops when its context ends.
 //
-// This file is pm/pm.go of github.com/yuin/gopher-lua v1.1.2 (MIT, see LICENSE) with a budget added. The
-// original backtracks without a way to interrupt it, so a short pattern could hold a script, and with it
-// the store's write lock, for hours. Apart from that it is as it was, to stay comparable with upstream.
+// This file is pm/pm.go of github.com/yuin/gopher-lua v1.1.2 (MIT, see LICENSE) with a budget and a limit on
+// captures added. The original backtracks without a way to interrupt it, so a short pattern could hold a
+// script, and with it the store's write lock, for hours. It also parses captures by recursion without a
+// bound, so a long pattern could overflow the stack, which ends the process. Apart from that it is as it
+// was, to stay comparable with upstream.
 package luapattern
 
 import (
@@ -14,6 +16,7 @@ const (
 	EOS               = -1
 	_UNKNOWN          = -2
 	maxRecursionLevel = 1000000
+	maxCaptures       = 32 // LUA_MAXCAPTURES in Lua 5.1
 )
 
 /* Error {{{ */
@@ -93,6 +96,8 @@ type scanner struct {
 	src   []byte
 	State scannerState
 	saved scannerState
+
+	captures int
 }
 
 func newScanner(src []byte) *scanner {
@@ -438,6 +443,10 @@ func parsePattern(sc *scanner, toplevel bool) *seqPattern {
 			return pat
 		case '(':
 			sc.Next()
+			sc.captures++
+			if sc.captures > maxCaptures {
+				panic(newError(sc.CurrentPos(), "too many captures"))
+			}
 			if sc.Peek() == ')' {
 				sc.Next()
 				pat.Patterns = append(pat.Patterns, &posCapPattern{})
