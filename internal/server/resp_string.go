@@ -174,10 +174,7 @@ func (o *respSetOptions) setExpiry(command, unit string, rest [][]byte) error {
 	if err != nil {
 		return errRESPNotInteger
 	}
-	if amount <= 0 && (unit == respUnitEX || unit == respUnitPX) {
-		return errRESPExpireTime(command)
-	}
-	if !respExpiryFits(unit, amount) {
+	if amount <= 0 || !respExpiryFits(unit, amount) {
 		return errRESPExpireTime(command)
 	}
 
