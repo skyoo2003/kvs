@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log"
@@ -496,6 +497,14 @@ func (c *respConn) serve() {
 // runCommand dispatches one command while holding the writer, so that a pushed message
 // cannot land in the middle of the reply. It reports whether the session continues.
 func (c *respConn) runCommand(args [][]byte) bool {
+	// A web page can make a browser send a request here, whose body would run as inline commands. Redis
+	// hangs up on the same two names.
+	if bytes.EqualFold(args[0], []byte("POST")) || bytes.EqualFold(args[0], []byte("Host:")) {
+		log.Printf("resp: dropping connection %d: it speaks HTTP", c.id)
+
+		return false
+	}
+
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 
