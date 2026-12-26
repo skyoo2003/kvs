@@ -102,3 +102,16 @@ func TestRESPScriptStringsAreLimited(t *testing.T) {
 		}
 	}
 }
+
+// The parser calls itself for every open capture, and a stack that runs out ends the process.
+func TestRESPScriptPatternsHaveAtMost32Captures(t *testing.T) {
+	client := newRESPClient(t, kvs.NewStore())
+
+	client.do(":1"+respCRLF, "EVAL", "return string.find('a', ('('):rep(32) .. 'a' .. (')'):rep(32))", "0")
+	for _, pattern := range []string{"('('):rep(2e7)", "('()'):rep(33)", "('(a?)'):rep(33)"} {
+		line := client.readLineFor("EVAL", "return string.find('a', "+pattern+")", "0")
+		if !strings.Contains(line, "too many captures") {
+			t.Errorf("a pattern of %s = %q, want an error about too many captures", pattern, line)
+		}
+	}
+}
