@@ -25,10 +25,7 @@ import (
 func TestWritesResumeAfterLeaderDies(t *testing.T) {
 	nodes := startCluster(t, 3)
 
-	leader := waitForLeader(t, nodes)
-	if err := leader.store.Put("greeting", "hello"); err != nil {
-		t.Fatalf("Put() on the leader error = %v", err)
-	}
+	leader := waitForWrite(t, nodes, "greeting", "hello")
 
 	// Everyone has it, not just the node that took it.
 	for _, node := range nodes {
@@ -92,9 +89,7 @@ func TestRestartedNodeCatchesUp(t *testing.T) {
 	away := without(nodes, leader)[0]
 	away.stop(t)
 
-	if err := leader.store.Put("while-away", "written"); err != nil {
-		t.Fatalf("Put() error = %v", err)
-	}
+	waitForWrite(t, without(nodes, away), "while-away", "written")
 
 	away.restart(t)
 	away.mustEventuallyHold(t, "while-away", "written")
@@ -172,11 +167,7 @@ func TestClusterRevisionsAgree(t *testing.T) {
 // the others arrive.
 func TestSingleNodeClusterTakesWrites(t *testing.T) {
 	nodes := startCluster(t, 1)
-	leader := waitForLeader(t, nodes)
-
-	if err := leader.store.Put("greeting", "hello"); err != nil {
-		t.Fatalf("Put() error = %v", err)
-	}
+	leader := waitForWrite(t, nodes, "greeting", "hello")
 	if got, err := leader.store.Get("greeting"); err != nil || got != "hello" {
 		t.Fatalf("Get() = %v, %v, want %v, nil", got, err, "hello")
 	}
@@ -249,10 +240,7 @@ func TestWriteCutOffMidwayIsNotReportedAsRefused(t *testing.T) {
 	t.Parallel()
 
 	nodes := startCluster(t, 3)
-	leader := waitForLeader(t, nodes)
-	if err := leader.store.Put("before", "x"); err != nil {
-		t.Fatalf("Put() error = %v", err)
-	}
+	leader := waitForWrite(t, nodes, "before", "x")
 
 	followers := without(nodes, leader)
 	for _, node := range followers {
@@ -444,10 +432,7 @@ func TestAnAnswerDoesNotOutliveTheBatchItBuiltOn(t *testing.T) {
 	t.Parallel()
 
 	nodes := startCluster(t, 3)
-	leader := waitForLeader(t, nodes)
-	if err := leader.store.Put("before", "x"); err != nil {
-		t.Fatalf("Put() error = %v", err)
-	}
+	leader := waitForWrite(t, nodes, "before", "x")
 
 	saw := false
 	look := func(tx *kvs.Tx) error {
@@ -543,10 +528,7 @@ func TestAWriteOverTheLimitIsNotSeenByTheRestOfItsBatch(t *testing.T) {
 	t.Parallel()
 
 	node := startCluster(t, 1)[0]
-	waitForLeader(t, []*testNode{node})
-	if err := node.store.Put("greeting", "old"); err != nil {
-		t.Fatalf("Put() error = %v", err)
-	}
+	waitForWrite(t, []*testNode{node}, "greeting", "old")
 
 	results := writeTogether(t, node, func(tx *kvs.Tx) error {
 		tx.Set("greeting", kvs.Entry{Value: strings.Repeat("x", maxEntry)})
@@ -810,11 +792,9 @@ func startCluster(t testing.TB, size int) []*testNode {
 
 	// Only the leader can admit anyone, so the first node has to win its election first.
 	if size > 1 {
-		leader := waitForLeader(t, nodes[:1])
+		waitForLeader(t, nodes[:1])
 		for _, node := range nodes[1:] {
-			if err := leader.node.Join(node.id, node.raftAddr, ""); err != nil {
-				t.Fatalf("Join(%s) error = %v", node.id, err)
-			}
+			waitForJoin(t, nodes, node)
 		}
 		// A node that has not heard of a member refuses it its vote, so stopping one now could leave no majority.
 		for _, node := range nodes {
@@ -886,15 +866,25 @@ func (n *testNode) mustNotHold(t testing.TB, key string) {
 	}
 }
 
-// putMany acknowledges count writes on this node, which has to be the leader.
-func (n *testNode) putMany(t testing.TB, prefix string, count int) {
+// putMany acknowledges count writes, on whichever node leads by then: a leader steps down when the machine
+// is too busy to let it hear from the others for half a second.
+func putMany(t testing.TB, nodes []*testNode, prefix string, count int) {
 	t.Helper()
 
 	for i := range count {
-		if err := n.store.Put(prefix+strconv.Itoa(i), "x"); err != nil {
-			t.Fatalf("%s Put() error = %v", n.id, err)
-		}
+		waitForWrite(t, nodes, prefix+strconv.Itoa(i), "x")
 	}
+}
+
+// waitForJoin has whichever of nodes leads let node in. Asking again is harmless if it already is.
+func waitForJoin(t testing.TB, nodes []*testNode, node *testNode) {
+	t.Helper()
+
+	eventually(t, node.id+" to be let in", func() bool {
+		return slices.ContainsFunc(nodes, func(n *testNode) bool {
+			return n.node.Join(node.id, node.raftAddr, node.node.ClusterID()) == nil
+		})
+	})
 }
 
 // What an operator needs when a node is gone: who the members are, and how far each has come.
@@ -904,7 +894,7 @@ func TestStatusShowsMembersAndALaggingNode(t *testing.T) {
 	follower := without(nodes, leader)[0]
 
 	follower.stop(t)
-	leader.putMany(t, "k", 5)
+	putMany(t, without(nodes, follower), "k", 5)
 	status := leader.node.Status()
 	for _, n := range nodes {
 		if !slices.Contains(status.Members, Member{ID: n.id, RaftAddr: n.raftAddr}) {
@@ -1039,9 +1029,7 @@ func TestJoinRefusesATakenIDAtAnotherAddress(t *testing.T) {
 		t.Errorf("Join() by host name error = %v, want nil", err)
 	}
 
-	if err := leader.store.Put("after", "refusal"); err != nil {
-		t.Fatalf("Put() error = %v", err)
-	}
+	waitForWrite(t, nodes, "after", "refusal")
 	nodes[1].mustEventuallyHold(t, "after", "refusal")
 }
 
@@ -1076,8 +1064,7 @@ func TestANodeThatLostItsDiskDoesNotSplitTheCluster(t *testing.T) {
 	t.Parallel()
 
 	nodes := startCluster(t, 3)
-	leader := waitForLeader(t, nodes)
-	leader.putMany(t, "real-", 20)
+	putMany(t, nodes, "real-", 20)
 	for _, node := range nodes {
 		node.mustEventuallyHold(t, "real-19", "x")
 		eventually(t, node.id+" to learn its cluster", func() bool { return node.node.ClusterID() != "" })
@@ -1093,7 +1080,7 @@ func TestANodeThatLostItsDiskDoesNotSplitTheCluster(t *testing.T) {
 	first.start(t, true)
 	waitForLeader(t, nodes[:1])
 	// More than the others have, so that their history looks like the start of this one.
-	first.putMany(t, "rogue-", 40)
+	putMany(t, nodes[:1], "rogue-", 40)
 
 	for _, node := range others {
 		node.restart(t)
@@ -1103,8 +1090,8 @@ func TestANodeThatLostItsDiskDoesNotSplitTheCluster(t *testing.T) {
 	}
 
 	// The two are a majority of the real cluster, and go on without the first.
-	taker := waitForWrite(t, others, "after", "x")
-	taker.putMany(t, "later-", 40)
+	waitForWrite(t, others, "after", "x")
+	putMany(t, others, "later-", 40)
 	for _, node := range others {
 		node.mustEventuallyHold(t, "later-39", "x")
 		node.mustEventuallyHold(t, "real-19", "x")
@@ -1121,13 +1108,17 @@ func TestANodeThatLostItsDiskDoesNotSplitTheCluster(t *testing.T) {
 	if err := os.RemoveAll(first.dir); err != nil {
 		t.Fatalf("RemoveAll() error = %v", err)
 	}
-	if err := taker.node.Leave(first.id); err != nil {
-		t.Fatalf("Leave() of the emptied node error = %v", err)
-	}
+	eventually(t, "the emptied node to be removed", func() bool {
+		for _, node := range others {
+			_ = node.node.Leave(first.id) // Only the leader does it, and only the first time.
+		}
+
+		return !slices.ContainsFunc(others, func(n *testNode) bool {
+			return len(n.node.Status().Members) != len(others)
+		})
+	})
 	first.start(t, false)
-	if err := taker.node.Join(first.id, first.raftAddr, first.node.ClusterID()); err != nil {
-		t.Fatalf("Join() of the emptied node error = %v", err)
-	}
+	waitForJoin(t, others, first)
 	first.mustEventuallyHold(t, "real-19", "x")
 	first.mustEventuallyHold(t, "later-39", "x")
 }
@@ -1137,10 +1128,7 @@ func TestANodeThatLostItsDiskIsTakenBackByARunningCluster(t *testing.T) {
 	t.Parallel()
 
 	nodes := startCluster(t, 3)
-	leader := waitForLeader(t, nodes)
-	if err := leader.store.Put("real", "x"); err != nil {
-		t.Fatalf("Put() error = %v", err)
-	}
+	waitForWrite(t, nodes, "real", "x")
 	first, others := nodes[0], nodes[1:]
 	first.stop(t)
 	taker := waitForWrite(t, others, "while-away", "x")

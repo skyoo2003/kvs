@@ -50,13 +50,12 @@ func TestARestartedNodeRefusesReadsWithoutAMajority(t *testing.T) {
 	t.Parallel()
 
 	nodes := startCluster(t, 3)
-	leader := waitForLeader(t, nodes)
-	leader.putMany(t, "early-", 20)
+	putMany(t, nodes, "early-", 20)
 	nodes[2].mustEventuallyHold(t, "early-19", "x")
 	if err := nodes[2].node.raft.Snapshot().Error(); err != nil {
 		t.Fatalf("Snapshot() error = %v", err)
 	}
-	leader.putMany(t, "late-", 20)
+	putMany(t, nodes, "late-", 20)
 	for _, node := range nodes {
 		node.mustEventuallyHold(t, "late-19", "x")
 	}
@@ -89,13 +88,13 @@ func TestARestartedNodeNeverMissesAKey(t *testing.T) {
 	nodes := startCluster(t, 3)
 	leader := waitForLeader(t, nodes)
 	away := without(nodes, leader)[0]
-	leader.putMany(t, "before-", 100)
+	putMany(t, nodes, "before-", 100)
 	away.mustEventuallyHold(t, "before-99", "x")
 	away.stop(t)
 	// More than Raft sends in one message.
 	var writers sync.WaitGroup
 	for i := range 3 {
-		writers.Go(func() { leader.putMany(t, "while-away-"+strconv.Itoa(i)+"-", maxBatch) })
+		writers.Go(func() { putMany(t, without(nodes, away), "while-away-"+strconv.Itoa(i)+"-", maxBatch) })
 	}
 	writers.Wait()
 
@@ -132,7 +131,7 @@ func TestANodeTakenBackRefusesReadsAgain(t *testing.T) {
 	t.Parallel()
 
 	nodes := startCluster(t, 3)
-	waitForLeader(t, nodes).putMany(t, "real-", 20)
+	putMany(t, nodes, "real-", 20)
 	first, others := nodes[0], nodes[1:]
 	for _, node := range nodes {
 		node.mustEventuallyHold(t, "real-19", "x")
