@@ -225,3 +225,21 @@ func TestMembershipCommandsAnswerWhatTheClusterSaid(t *testing.T) {
 		})
 	}
 }
+
+// A transaction and a script hold the locks a membership change waits for, so running one there would stop
+// the leader for good.
+func TestMembershipCommandsAreRefusedInsideATransaction(t *testing.T) {
+	server := NewRESPServer(kvs.NewStore(), "")
+	server.SetCluster(&fakeCluster{leader: true})
+	client := newRESPClientTo(t, server)
+
+	for _, command := range [][]string{{"KVS.JOIN", "x", "127.0.0.1:7901"}, {"KVS.LEAVE", "x"}} {
+		const refused = "-ERR a cluster's members cannot be changed from a transaction or a script" + respCRLF
+
+		client.do("+OK"+respCRLF, "MULTI")
+		client.do("+QUEUED"+respCRLF, command...)
+		client.do("*1"+respCRLF+refused, "EXEC")
+		client.do(refused, "EVAL", "return redis.call('"+strings.Join(command, "','")+"')", "0")
+		client.do("+OK"+respCRLF, command...)
+	}
+}
