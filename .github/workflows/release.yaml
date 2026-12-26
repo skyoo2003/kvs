@@ -45,7 +45,7 @@ jobs:
       id: tap_token
       uses: actions/create-github-app-token@v3.5.0
       with:
-        app-id: ${{ secrets.TAP_APP_ID }}
+        client-id: ${{ secrets.TAP_APP_ID }} # GitHub takes the app ID here too.
         private-key: ${{ secrets.TAP_APP_PRIVATE_KEY }}
         owner: skyoo2003
         repositories: homebrew-tap
