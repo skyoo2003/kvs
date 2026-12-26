@@ -68,6 +68,11 @@ func (c *respConn) changeMembership(change func(node clusterNode) error) error {
 		return c.writer.WriteError("ERR this node is not running in a cluster")
 	}
 
+	if c.tx != nil {
+		// The node changes its members under a lock this transaction holds already.
+		return c.writer.WriteError("ERR a cluster's members cannot be changed from a transaction or a script")
+	}
+
 	err := change(c.server.cluster)
 	switch {
 	case errors.Is(err, kvs.ErrNotLeader):

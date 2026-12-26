@@ -173,6 +173,8 @@ refused by any other cluster.
 in the cluster or is the leader's own. See
 [Replacing a node](../clustering/#replacing-a-node).
 
+Neither command runs inside `EXEC` or a script, where it answers an error.
+
 ## Behaviour worth knowing
 
 These are the places kvs answers correctly but not identically to Redis.
