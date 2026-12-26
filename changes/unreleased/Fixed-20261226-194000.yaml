@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'KVS.JOIN and KVS.LEAVE answer an error inside EXEC or a script. KVS.JOIN there used to stop the leader for good, reads and shutdown included.'
+time: 2026-12-26T19:40:00.000000+09:00
+custom:
+  Issue: "349"
