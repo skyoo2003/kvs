@@ -811,6 +811,12 @@ func startCluster(t testing.TB, size int) []*testNode {
 				t.Fatalf("Join(%s) error = %v", node.id, err)
 			}
 		}
+		// A node that has not heard of a member refuses it its vote, so stopping one now could leave no majority.
+		for _, node := range nodes {
+			eventually(t, node.id+" to know every member", func() bool {
+				return len(node.node.Status().Members) == size
+			})
+		}
 	}
 
 	return nodes
