@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'SET and GETEX refuse an EXAT or PXAT of zero or less, as Redis does. They used to answer as if it had worked and drop the key.'
+time: 2026-12-26T19:40:40.000000+09:00
+custom:
+  Issue: "353"
