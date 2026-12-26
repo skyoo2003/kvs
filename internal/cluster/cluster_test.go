@@ -1104,9 +1104,11 @@ func TestANodeThatLostItsDiskDoesNotSplitTheCluster(t *testing.T) {
 		t.Fatalf("RemoveAll() error = %v", err)
 	}
 	eventually(t, "the emptied node to be removed", func() bool {
-		return !slices.ContainsFunc(others, func(n *testNode) bool {
-			_ = n.node.Leave(first.id)
+		for _, node := range others {
+			_ = node.node.Leave(first.id) // Only the leader does it, and only the first time.
+		}
 
+		return !slices.ContainsFunc(others, func(n *testNode) bool {
 			return len(n.node.Status().Members) != len(others)
 		})
 	})
