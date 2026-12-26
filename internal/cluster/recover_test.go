@@ -74,15 +74,15 @@ func stoppedCluster(t *testing.T, snapshot bool) []*testNode {
 	t.Helper()
 
 	nodes := startCluster(t, 3)
-	leader, last := waitForLeader(t, nodes), nodes[2]
-	leader.putMany(t, "early-", 20)
+	last := nodes[2]
+	putMany(t, nodes, "early-", 20)
 	last.mustEventuallyHold(t, "early-19", "x")
 	if snapshot {
 		if err := last.node.raft.Snapshot().Error(); err != nil {
 			t.Fatalf("Snapshot() error = %v", err)
 		}
 	}
-	leader.putMany(t, "late-", 20)
+	putMany(t, nodes, "late-", 20)
 	for _, node := range nodes {
 		node.mustEventuallyHold(t, "late-19", "x")
 		eventually(t, node.id+" to learn its cluster", func() bool { return node.node.ClusterID() != "" })
@@ -126,9 +126,7 @@ func TestRecoverFromOneSurvivor(t *testing.T) {
 			for _, node := range lost {
 				node.replaceDir(t, "")
 				node.start(t, false)
-				if err := survivor.node.Join(node.id, node.raftAddr, node.node.ClusterID()); err != nil {
-					t.Fatalf("Join(%s) error = %v", node.id, err)
-				}
+				waitForJoin(t, nodes, node)
 				node.mustEventuallyHold(t, "new-19", "x")
 				if !maps.Equal(contents(t, node), contents(t, survivor)) {
 					t.Errorf("%s holds other data than the recovered node", node.id)
@@ -168,9 +166,10 @@ func mustNotMixWithTheOldMajority(t *testing.T, recovered *testNode, old []*test
 			t.Errorf("Join(%s) with its old directory error = nil, want a refusal", node.id)
 		}
 	}
-	waitForWrite(t, old, "old", "x").putMany(t, "old-", 40)
+	waitForWrite(t, old, "old", "x")
+	putMany(t, old, "old-", 40)
 	time.Sleep(time.Second)
-	recovered.putMany(t, "new-", 20)
+	putMany(t, []*testNode{recovered}, "new-", 20)
 	recovered.mustNotHold(t, "old")
 	for _, node := range old {
 		node.mustNotHold(t, "recovered")
@@ -236,13 +235,13 @@ func TestRecoverFromACopyOfAStoppedFollower(t *testing.T) {
 	nodes := startCluster(t, 3)
 	leader := waitForLeader(t, nodes)
 	follower := without(nodes, leader)[0]
-	leader.putMany(t, "before-", 20)
+	putMany(t, nodes, "before-", 20)
 	follower.mustEventuallyHold(t, "before-19", "x")
 	follower.stop(t)
 	backup := &testNode{id: follower.id, raftAddr: testport.Addr(t), dir: filepath.Join(t.TempDir(), "backup")}
 	copyDir(t, backup.dir, follower.dir)
 	follower.restart(t)
-	leader.putMany(t, "after-", 20)
+	putMany(t, nodes, "after-", 20)
 
 	backup.mustRecover(t)
 	backup.start(t, true)
