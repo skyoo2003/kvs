@@ -1,3 +1,13 @@
+## [v1.3.1](https://github.com/skyoo2003/kvs/releases/tag/v1.3.1) - 2026-12-27
+### Fixed
+* A first node that lost its disk no longer fails to start with "bootstrap only works on new clusters" when its running cluster reaches it while it starts. ([#345](https://github.com/skyoo2003/kvs/issues/345))
+* `KVS.JOIN` and `KVS.LEAVE` answer an error inside `EXEC` or a script. `KVS.JOIN` there used to stop the leader for good, reads and shutdown included. ([#349](https://github.com/skyoo2003/kvs/issues/349))
+* `SCAN`, `HSCAN`, `SSCAN` and `ZSCAN` take a `COUNT` of any size. A huge one used to end the connection when it continued a scan. ([#352](https://github.com/skyoo2003/kvs/issues/352))
+* `SET` and `GETEX` refuse an `EXAT` or `PXAT` of zero or less, as Redis does. They used to answer as if it had worked and drop the key. ([#353](https://github.com/skyoo2003/kvs/issues/353))
+### Security
+* A Lua pattern in a script may have 32 captures, as in Redis. One with millions of them ended the whole process, HTTP and gRPC included. ([#350](https://github.com/skyoo2003/kvs/issues/350))
+* The Redis port hangs up on HTTP requests, as Redis does. Without a password, a web page open on the same machine could have run commands through one. ([#351](https://github.com/skyoo2003/kvs/issues/351))
+* A script may be 128 KiB long, and what it compiles with `loadstring` or `load` 16 KiB. A short script that built a long source ended the whole process, HTTP and gRPC included. ([#354](https://github.com/skyoo2003/kvs/issues/354))
 ## [v1.3.0](https://github.com/skyoo2003/kvs/releases/tag/v1.3.0) - 2026-12-26
 ### Added
 * `GET /readyz` answers 503 on a node that takes no writes and knows no leader, such as one cut off from the majority or one whose log failed. ([#323](https://github.com/skyoo2003/kvs/issues/323))
