@@ -681,3 +681,17 @@ func TestRESPInfiniteScoresAreSpelledAsInRedis(t *testing.T) {
 	client.do("$4"+respCRLF+"-inf"+respCRLF, "ZINCRBY", "z", "5", "low")
 	client.do("-"+errRESPNotFloat.Error()+respCRLF, "ZADD", "z", "1_0", "m")
 }
+
+// Redis refuses these times instead of dropping the key the client has just written.
+func TestRESPSetRefusesATimeBeforeTheEpoch(t *testing.T) {
+	client := newRESPClient(t, kvs.NewStore())
+	client.do("+OK"+respCRLF, "SET", "k", "old")
+
+	for _, unit := range []string{"EX", "PX", "EXAT", "PXAT"} {
+		for _, amount := range []string{"0", "-1"} {
+			client.do("-ERR invalid expire time in 'set' command"+respCRLF, "SET", "k", "new", unit, amount)
+			client.do("-ERR invalid expire time in 'getex' command"+respCRLF, "GETEX", "k", unit, amount)
+		}
+	}
+	client.do("$3"+respCRLF+"old"+respCRLF, "GET", "k")
+}
