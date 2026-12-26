@@ -344,6 +344,27 @@ func TestRESPScanCursorsAreNotGuessable(t *testing.T) {
 	}
 }
 
+// The largest COUNT, added to where the walk had come to, used to wrap below zero.
+func TestRESPScanContinuesWithTheLargestCount(t *testing.T) {
+	client := newRESPClient(t, kvs.NewStore())
+	client.do("+OK"+respCRLF, "MSET", "a", "1", "b", "2", "c", "3")
+
+	client.send("SCAN", "0", "COUNT", "1")
+	client.expect("*2" + respCRLF)
+	cursor := client.readBulk()
+	keys := client.readStringArray()
+
+	client.send("SCAN", cursor, "COUNT", "9223372036854775807")
+	client.expect("*2" + respCRLF)
+	if next := client.readBulk(); next != "0" {
+		t.Errorf("cursor = %q, want the walk to be over", next)
+	}
+	keys = append(keys, client.readStringArray()...)
+	if !slices.Equal(keys, []string{"a", "b", "c"}) {
+		t.Errorf("SCAN = %v, want every key once", keys)
+	}
+}
+
 func TestRespGlobMatch(t *testing.T) {
 	tests := []struct {
 		pattern string
