@@ -292,6 +292,9 @@ A script reads the replies of `redis.call` as RESP2 whatever its client speaks, 
 `redis.setresp`. A script can answer a RESP3 client with `{double=...}`, `{map=...}`, or `{set=...}`, as
 in Redis. A RESP2 client gets an empty array for those tables.
 
+One script may be up to **128 KiB** long, and the text that `loadstring` or `load` compiles inside one up to
+**16 KiB**. Redis has no such limits. Pass data in `KEYS` and `ARGV`, which do not count.
+
 The script cache holds up to **16 MiB**. Past that `EVAL` still runs the script and only skips
 caching it, which costs the client the `EVALSHA` shortcut rather than the command, while
 `SCRIPT LOAD` reports an error because caching is all it was asked to do. `SCRIPT FLUSH`

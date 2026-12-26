@@ -29,6 +29,16 @@ const (
 	// skips caching, so the client loses the EVALSHA shortcut rather than the command.
 	respMaxScriptBytes = 16 * 1024 * 1024
 
+	// respMaxScriptSource bounds one script. The compiler calls itself for every nested expression, and Go
+	// ends the process when a stack passes 1 GB, which nothing can recover from. The worst source measured
+	// takes about 1 KB of stack for each byte.
+	respMaxScriptSource = 128 * 1024
+
+	// respMaxLoadedSource bounds what a script compiles with loadstring or load. That happens under the
+	// store's lock and out of reach of the time limit, and the time it takes can grow with the square of the
+	// length: up to 3 seconds at this one, and over 50 at the one above.
+	respMaxLoadedSource = 16 * 1024
+
 	// respErrNoScript is what every client library keys its EVALSHA-then-EVAL fallback on.
 	// Answering anything else, "unknown command" included, leaves that fallback unreachable.
 	respErrNoScript = "NOSCRIPT No matching script. Please use EVAL."
@@ -47,6 +57,10 @@ const (
 	// cannot recurse until the stack gives out and takes the process with it.
 	respLuaMaxDepth = 32
 )
+
+func errRESPSourceTooLong(limit int) error {
+	return fmt.Errorf("source is longer than %d KiB", limit/1024)
+}
 
 // respScriptTimeout bounds one script's run. A script holds the store's write lock start to
 // finish, so an endless loop would stop every other client for the life of the process. Redis
@@ -226,7 +240,7 @@ func (c *respConn) runScript(body string, args [][]byte, cache bool) error {
 	// Neither compiling nor building the sandbox touches the store, so both happen before the
 	// lock. Compiling first also keeps an unparseable script out of the cache, where SCRIPT
 	// EXISTS would call it runnable and it would hold budget until the next flush.
-	compiled, compileErr := state.LoadString(body)
+	compiled, compileErr := respLoadScript(state, body)
 	if compileErr != nil {
 		return c.writer.WriteError("ERR Error compiling script: " + compileErr.Error())
 	}
@@ -326,6 +340,7 @@ func (c *respConn) openScriptAPI(state *lua.LState, keys, argv [][]byte) {
 	}
 
 	respLimitLuaStrings(state)
+	respLimitLuaLoading(state)
 
 	// The base library arrives whole, so its filesystem and stdout parts have to be taken back.
 	for _, name := range []string{"dofile", "loadfile", "print", "module", "require", "newproxy", "collectgarbage"} {
@@ -790,12 +805,53 @@ func respScriptHash(body string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// respLoadScript compiles body, unless it is too long to compile safely.
+func respLoadScript(state *lua.LState, body string) (*lua.LFunction, error) {
+	if len(body) > respMaxScriptSource {
+		return nil, errRESPSourceTooLong(respMaxScriptSource)
+	}
+
+	return state.LoadString(body)
+}
+
+// respLimitLuaLoading holds loadstring and load to respMaxLoadedSource.
+func respLimitLuaLoading(state *lua.LState) {
+	loadString, _ := state.GetGlobal("loadstring").(*lua.LFunction)
+	state.SetGlobal("loadstring", state.NewFunction(func(state *lua.LState) int {
+		if len(state.CheckString(1)) > respMaxLoadedSource {
+			state.Push(lua.LNil)
+			state.Push(lua.LString(errRESPSourceTooLong(respMaxLoadedSource).Error()))
+
+			return 2
+		}
+
+		return loadString.GFunction(state)
+	}))
+
+	load, _ := state.GetGlobal("load").(*lua.LFunction)
+	state.SetGlobal("load", state.NewFunction(func(state *lua.LState) int {
+		reader, size := state.CheckFunction(1), 0
+		state.Replace(1, state.NewFunction(func(state *lua.LState) int {
+			state.Push(reader)
+			state.Call(0, 1)
+			size += len(lua.LVAsString(state.Get(-1)))
+			if size > respMaxLoadedSource {
+				state.RaiseError("%s", errRESPSourceTooLong(respMaxLoadedSource).Error())
+			}
+
+			return 1
+		}))
+
+		return load.GFunction(state)
+	}))
+}
+
 // respCompileScript reports whether body is valid Lua, without running any of it.
 func respCompileScript(body string) error {
 	state := lua.NewState(lua.Options{SkipOpenLibs: true})
 	defer state.Close()
 
-	_, err := state.LoadString(body)
+	_, err := respLoadScript(state, body)
 
 	return err
 }
