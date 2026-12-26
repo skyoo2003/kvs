@@ -658,18 +658,20 @@ func writeTogether(t *testing.T, node *testNode, fns ...func(tx *kvs.Tx) error) 
 	}
 
 	var wg sync.WaitGroup
-	busy, release := make(chan struct{}), make(chan struct{})
-	wg.Go(func() {
-		if err := node.store.Write(func(*kvs.Tx) error {
+	busy, release, ahead := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		ahead <- node.store.Write(func(*kvs.Tx) error {
 			close(busy)
 			<-release
 
 			return nil
-		}); err != nil {
-			t.Errorf("Write() ahead of the batch error = %v", err)
-		}
-	})
-	<-busy
+		})
+	}()
+	select {
+	case <-busy:
+	case err := <-ahead: // Refused before it ran, as when the node has just lost the leadership.
+		t.Fatalf("Write() ahead of the batch error = %v", err)
+	}
 
 	results := make([]writeResult, len(fns))
 	for i, fn := range fns {
@@ -684,6 +686,9 @@ func writeTogether(t *testing.T, node *testNode, fns ...func(tx *kvs.Tx) error) 
 	}
 	close(release)
 	wg.Wait()
+	if err := <-ahead; err != nil {
+		t.Errorf("Write() ahead of the batch error = %v", err)
+	}
 
 	return results
 }
