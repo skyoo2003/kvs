@@ -25,7 +25,8 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  # By ref, so that a pull request does not cancel a deployment of main.
+  group: pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -43,7 +44,7 @@ jobs:
       - name: Set up Hugo
         uses: peaceiris/actions-hugo@v3
         with:
-          hugo-version: '0.148.2'
+          hugo-version: '0.173.1'
 
       - name: Build documentation site
         run: hugo --source website build --gc --minify
