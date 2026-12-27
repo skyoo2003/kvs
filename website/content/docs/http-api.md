@@ -21,7 +21,7 @@ curl -H "Authorization: Bearer s3cret" http://localhost:3456/v1/keys/mykey
 
 A request without the right password gets `401`. `/healthz` and `/readyz` never need it. gRPC clients send
 the same `Bearer s3cret` in the `authorization` metadata and get `UNAUTHENTICATED` otherwise, except from
-the health service.
+the [health service](../grpc-api/#health).
 
 Use printable ASCII with no space at either end, since a header carries nothing else reliably. kvs has no
 TLS, so the password crosses the network in the clear: see the [trust boundary](../compatibility/#trust-boundary).
@@ -103,7 +103,7 @@ one whose log failed and that refuses writes until it is restarted.
 
 ## Error Responses
 
-All errors return a JSON body:
+Errors from the endpoints above have a JSON body. Any other path answers `404` in plain text.
 
 ```json
 {"error": "description of the error"}

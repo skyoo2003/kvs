@@ -1,6 +1,6 @@
 ---
 title: "Durability and Clustering"
-weight: 5
+weight: 6
 group: "Operations"
 description: "What --data-dir and --raft-addr promise, what they do not, and how to recover."
 ---
@@ -120,6 +120,9 @@ joining reuses the RESP listener through a `KVS.JOIN` command, so there is no se
 second way to authenticate. A joining node keeps asking until it is let in, because the node it
 asks may not have elected anyone yet.
 
+If the cluster has a `resp_password`, set the same one on every node, for example in `KVS_RESP_PASSWORD`. A
+joining node sends its own password to the node it asks, and is refused if the two differ.
+
 ### Replacing a node
 
 A dead node still counts towards the majority, because the cluster expects it back. Add a
@@ -216,7 +219,8 @@ is under way share the next one, up to 64 of them.
 **Failover needs no person.** Stop the leader and the survivors elect a replacement on their
 own.
 
-**Nothing acknowledged was lost over four hours of being knocked down.** A three-node cluster
+**Nothing acknowledged was lost over four hours of being knocked down.** In August 2026, just before v1.0.0,
+a three-node cluster
 took 329,631 writes with one node stopped every thirty seconds and left down for ten — 479
 restarts — and **111,516 of those writes were taken while a node was gone**. Each node that came
 back was held against the latest acknowledged value of every key before the load was allowed to
@@ -227,7 +231,8 @@ the run reports how many acknowledged writes were superseded before a check coul
 Writes were
 refused slightly more often than they were taken, which is what asking a follower looks like —
 the refusal names the leader — rather than anything being lost: only a write that returns is a
-write kvs claims to have. `make soak SOAK=4h` is that run.
+write kvs claims to have. `make soak SOAK=4h` is that run. The way writes are
+batched has changed since, so a run today gets through a different number of them.
 
 ### What it does not
 
@@ -236,7 +241,7 @@ writes the moment either node goes down — strictly worse than one node. Run an
 three or more.
 
 **Writes stop during an election.** On a three-node cluster on one machine, writes came back
-between **1.3 and 3.0 seconds** after the leader was stopped across eight runs. There is no way
+between **1.3 and 3.0 seconds** after the leader was stopped across eight runs in August 2026. There is no way
 around the gap; the cluster is deciding who may accept writes, and accepting them meanwhile is
 how two nodes end up disagreeing. Expect longer over a real network.
 
@@ -317,9 +322,9 @@ seconds behind 64. A single node does not have this limit.
 The limit does not free a cluster that is already stuck on a far larger write from an older version. Restart
 its leader, and another node takes over.
 
-**Do not leave a cluster on mixed versions.** Each write now records the term its leader worked
+**Do not leave a cluster on mixed versions.** Since v1.1.0 each write records the term its leader worked
 it out in, and a node skips one that was logged in a later term, because another leader may have
-taken writes in between. A node from before this change ignores that record and applies the write, so
+taken writes in between. A v1.0.0 node ignores that record and applies the write, so
 in a cluster left mixed the nodes could disagree about such a write.
 
 **A node that cannot apply a write stops.** If the cluster agreed on a write that one node cannot carry
@@ -350,7 +355,7 @@ hold. All writes go through the one leader: this is built for staying up, not fo
 
 **A node that restarts faster than it can snapshot never truncates its log.** Raft discards log
 entries only once a snapshot covers them. It considers taking one every two to four minutes, and
-takes it only if 8,192 entries have arrived since the last — at the write rate above that is
+takes it only if 8,192 entries have arrived since the last — at the write rate of the August 2026 run above that is
 another five or six minutes — then keeps the most recent 10,240 entries anyway. In the run above
 each node was going down every ninety seconds and so never lived long enough to take one:
 after four hours every node held **126MB of Raft log for a thousand keys**, none of it
@@ -361,7 +366,7 @@ stays up snapshots normally and none of this arises.
 
 **Memory holds under that churn, including when the node comes back instantly.** Across those
 four hours the heap of the one process holding all three nodes ended where it began, 4.3MB once
-settled and 4.0MB after 479 restarts. A second four hours, same three nodes and the same 479
+settled and 4.0MB after 479 restarts. A second four hours, also in August 2026, same three nodes and the same 479
 restarts but each one brought back the instant it stopped rather than kept down for ten seconds,
 ended at 7.0MB against 6.7MB once settled, moving between 5.0MB and 8.6MB along the way and
 finishing inside that band. Goroutines went from 26 to 27.

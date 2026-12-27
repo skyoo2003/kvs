@@ -1,6 +1,6 @@
 ---
 title: "Compatibility"
-weight: 7
+weight: 8
 group: "Operations"
 description: "What v1 will not break, what it leaves out, and the trust boundary."
 ---
@@ -25,7 +25,7 @@ one is an error rather than a value.
 | Protocol | Promised | Details |
 |---|---|---|
 | HTTP | `PUT`, `GET`, `DELETE` on `/v1/keys/{key}`, `/healthz` and `/readyz` — paths, methods, request and response bodies, status codes | [HTTP API](../http-api/) |
-| gRPC | The service defined by the protobuf files under `api/kvsv1`, and the standard gRPC health service | `api/kvsv1` |
+| gRPC | The service defined by the protobuf files under `api/kvsv1`, and the standard gRPC health service | [gRPC API](../grpc-api/) |
 | RESP2 and RESP3 | The commands listed on the Redis API page, with the replies documented there | [Redis API](../redis-api/) |
 
 For gRPC the `.proto` file is the contract. The Go identifiers `protoc` generates from it
@@ -48,9 +48,8 @@ New flags may be added. Existing ones will not change under you.
 
 ### The Go library
 
-Importing `github.com/skyoo2003/kvs/pkg/kvs` gets you:
-
-The former module-root library path is no longer provided; update imports to this package path.
+The former module-root library path is no longer provided. Update imports to
+`github.com/skyoo2003/kvs/pkg/kvs`, which gets you:
 
 - `Store` and its constructors `NewStore` and `Open`, with `Get`, `Put`, `Delete`, `Read`,
   `Write`, `WriteRevision`, `Revision`, `Snapshot`, `Speculate`, `Watch`, `SetCodec`, and `Close`

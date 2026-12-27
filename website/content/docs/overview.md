@@ -10,7 +10,7 @@ KVS is a lightweight key-value store and server written in Go. Import it as a li
 ## Features
 
 - **Key-value store** — thread-safe `Store` with `Get`, `Put`, `Delete`; in memory unless given a data directory
-- **HTTP server** — JSON REST API at `/v1/keys/{key}` with health check at `/healthz`
+- **HTTP server** — JSON REST API at `/v1/keys/{key}` with a liveness check at `/healthz` and a readiness check at `/readyz`
 - **gRPC server** — protobuf-based KV service with gRPC health checking
 - **Redis/Valkey API** — RESP2 and RESP3 server on `127.0.0.1:6379`, so `redis-cli`, `go-redis`, and `node-redis` connect directly; streams, blocking commands, and ACLs are not implemented
 - **Durability** — `--data-dir` appends every change to a log and replays it at startup, so the keyspace survives a restart
@@ -21,11 +21,25 @@ KVS is a lightweight key-value store and server written in Go. Import it as a li
 
 ## Installation
 
+### Homebrew
+
+```sh
+brew install skyoo2003/tap/kvs
+```
+
+### Release binaries
+
+Archives for macOS, Linux, and Windows, with their checksums, are on the
+[releases page](https://github.com/skyoo2003/kvs/releases/latest).
+
 ### From source
 
 ```sh
 go install github.com/skyoo2003/kvs/cmd/kvs@latest
 ```
+
+A binary installed this way prints `dev` for `kvs version`, because only release builds have the version
+stamped in. `go version -m $(which kvs)` shows the module version.
 
 ### Docker
 

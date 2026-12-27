@@ -1,6 +1,6 @@
 ---
 title: "Redis API"
-weight: 4
+weight: 5
 group: "APIs"
 description: "The supported RESP commands, and where their behaviour differs from Redis."
 ---
@@ -38,6 +38,10 @@ The server holds at most **10000** connections at once, the Redis `maxclients` d
 answers `ERR max number of clients reached` past that. A client that connects and sends
 nothing within 30 seconds is dropped; once it has sent a command it may idle indefinitely,
 which is what a subscriber does.
+
+A connection that sends `POST` or `Host:` as a command is closed, as in Redis. Those come from an HTTP
+request, and without this a web page open on the same machine could run commands through a port that has no
+password. Versions before v1.3.1 do not do this.
 
 ### Authentication
 
@@ -78,22 +82,24 @@ docker run -p 6379:6379 -e KVS_RESP_ADDR=:6379 -e KVS_RESP_PASSWORD=s3cret \
 
 ### Connection and server
 
-`AUTH` `CLIENT` (`ID`, `GETNAME`, `SETNAME`, `SETINFO`, `INFO`) `COMMAND` `CONFIG GET`
-`ECHO` `HELLO` `INFO` `PING` `QUIT` `RESET` `SELECT`
+`AUTH` `CLIENT` (`ID`, `GETNAME`, `SETNAME`, `SETINFO`, `INFO`) `COMMAND` `CONFIG`
+(`GET`, `RESETSTAT`) `ECHO` `HELLO` `INFO` `PING` `QUIT` `RESET` `SELECT`
 
 ### Strings
 
 `APPEND` `DECR` `DECRBY` `GET` `GETDEL` `GETEX` `GETRANGE` `GETSET` `INCR` `INCRBY`
 `INCRBYFLOAT` `MGET` `MSET` `MSETNX` `PSETEX` `SET` `SETEX` `SETNX` `SETRANGE` `STRLEN`
 
-`SET` accepts `NX`, `XX`, `GET`, `KEEPTTL`, `EX`, `PX`, `EXAT`, and `PXAT`.
+`SET` accepts `NX`, `XX`, `GET`, `KEEPTTL`, `EX`, `PX`, `EXAT`, and `PXAT`. `GETEX` accepts
+`EX`, `PX`, `EXAT`, `PXAT`, and `PERSIST`.
 
 ### Keys and expiry
 
 `COPY` `DBSIZE` `DEL` `EXISTS` `EXPIRE` `EXPIREAT` `FLUSHALL` `FLUSHDB` `KEYS` `PERSIST`
 `PEXPIRE` `PEXPIREAT` `PTTL` `RANDOMKEY` `RENAME` `RENAMENX` `SCAN` `TTL` `TYPE` `UNLINK`
 
-`EXPIRE`, `PEXPIRE`, `EXPIREAT`, and `PEXPIREAT` accept `NX`, `XX`, `GT`, and `LT`.
+`EXPIRE`, `PEXPIRE`, `EXPIREAT`, and `PEXPIREAT` accept `NX`, `XX`, `GT`, and `LT`. `SCAN` accepts
+`MATCH`, `COUNT`, and `TYPE`. `COPY` accepts `REPLACE` but not `DB`.
 
 ### Hashes
 
@@ -263,7 +269,14 @@ still answers `MOVED`, which a standalone Redis never does; the redirect is borr
 a claim to be Redis Cluster.
 
 **`CONFIG SET` is refused** rather than accepted and ignored. `CONFIG GET` answers for the
-parameters clients probe on connect.
+parameters clients probe on connect: `appendonly`, `databases`, `maxclients`, `maxmemory`,
+`maxmemory-policy`, `proto-max-bulk-len`, `save`, and `timeout`. It takes exact names, so a pattern such as
+`max*` gets an empty answer. The values are fixed. `appendonly` is `no` even with `--data-dir`.
+
+**The version kvs reports is Redis's.** `INFO` and `HELLO` answer `7.4.0`, the Redis version clients should
+assume. `kvs version` prints the version of kvs.
+
+**`COMMAND` answers an empty list,** with any subcommand, so a client cannot look up the commands there.
 
 **A script gives up after 5 seconds.** A script holds the store's write lock from its first
 instruction to its last, which is what makes it atomic, so a loop that never ends would stop
@@ -272,7 +285,7 @@ offers `SCRIPT KILL`, which works only because it can still serve a second conne
 the first sits in the interpreter. A stopped script keeps whatever it had already written, the
 way Redis keeps the writes a script made before it failed.
 
-The limit holds inside a pattern match too. One string that `string.rep` or `string.gsub` builds may be
+The limit holds inside a pattern match too. A Lua pattern may have up to 32 captures, as in Redis. One string that `string.rep` or `string.gsub` builds may be
 up to 512 MiB, but the memory of a whole script has no limit, so a script can still use up what the
 machine has. Only give `EVAL` to clients you trust with that.
 

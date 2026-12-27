@@ -1,6 +1,6 @@
 ---
 title: "Contributing"
-weight: 8
+weight: 9
 group: "Project"
 description: "Development commands and pull request guidelines."
 ---
@@ -17,18 +17,26 @@ Contributions are welcome! See [`CONTRIBUTING.md`](https://github.com/skyoo2003/
 ## Development Commands
 
 ```sh
-make all       # lint + test + build
+make all       # vet + lint + test + build
 make test      # run tests
 make lint      # run golangci-lint
 make build     # build binary
 ```
 
-`make all` is what CI runs. The soak test is separate and opt-in, because it is measured in
+CI also runs the tests with the race detector and on Windows, and checks the third-party notices, the changelog
+fragments, and the GoReleaser configuration. Two of those have a target of their own:
+
+```sh
+make race      # tests with the race detector
+make notice    # verify the third-party notice inventory
+```
+
+The soak test is separate and opt-in, because it is measured in
 hours rather than seconds:
 
 ```sh
 make soak            # 5 minutes of load with a node restarted every 30 seconds
-make soak SOAK=4h    # the full run the numbers on the clustering page come from
+make soak SOAK=4h    # the length of the runs on the clustering page
 ```
 
 CI runs 15 minutes of it every Monday. Run the `Soak` workflow by hand on a branch that changes the
@@ -46,4 +54,6 @@ make memtier BENCH_MODE=cluster # 60 seconds of memtier load; memory, durable, o
 
 - Keep PRs small and focused on a single concern
 - Include tests for new functionality
-- Ensure `make all` passes before pushing
+- Add a changelog fragment for a user-visible change with `changie new`
+- Update the documentation if behaviour changes
+- Ensure `make all`, `make race`, and `make notice` pass before pushing
