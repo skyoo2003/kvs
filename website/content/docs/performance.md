@@ -12,71 +12,79 @@ on it can be reproduced from a checkout.
 
 ## How it was measured
 
-One machine, nothing else under load: an Apple M4 (10 cores, 16 GB, internal SSD) on macOS
-26.6.2, on AC power, with Go 1.26.7 and memtier_benchmark 2.5.1, on the change that last
-updated this page, on top of `f57bc5b`. The two runs per mode below are there to show how far
-a run moves on its own.
+One machine, an Apple M4 (10 cores, 16 GB, internal SSD) on macOS 27.2.1, on AC power, with Go 1.26.12 and
+memtier_benchmark 2.6.2. The code is v1.3.1, measured on 2026-12-27.
+
+**The machine was not quiet.** Other work kept its load average as high as 14 during the runs below, so read
+the numbers as what kvs did at least, and expect more from a quiet machine. The disk and the consensus
+round set the pace of the durable and cluster writes, so those moved little. The in-memory numbers moved
+the most.
 
 The load is `make memtier`: every one of the 100,001 keys is written first, so reads hit rather
 than miss, then 4 threads × 50 connections send one `SET` to every ten `GET`s, 32-byte values
 at random keys, for 60 seconds. Latencies are in milliseconds and are what the client saw,
-queueing included.
-
-The two tables from that run, [under load](#under-load) and [per operation](#per-operation), are older
-than the way kvs handles concurrent writes today. [What has changed since](#what-has-changed-since) has
-the difference, measured on a machine that was not quiet.
+queueing included. The three modes took turns, three times over. No run had a connection error or a
+missed read.
 
 ## Under load
 
-| Mode | Run | Ops/sec | SET p50 | SET p99 | GET p50 | GET p99 |
-|---|---|---:|---:|---:|---:|---:|
-| memory | 1 | 210,137 | 0.89 | 2.83 | 0.86 | 2.70 |
-| memory | 2 | 204,953 | 0.92 | 2.80 | 0.90 | 2.69 |
-| durable | 1 | 2,754 | 758 | 803 | 3.98 | 5.98 |
-| durable | 2 | 2,773 | 754 | 934 | 3.98 | 7.71 |
-| cluster | 1 | 437 | 4,850 | 5,014 | 0.055 | 0.119 |
-| cluster | 2 | 435 | 4,882 | 5,145 | 0.055 | 0.143 |
+| Mode | Run | Ops/sec | SETs/sec | SET p50 | SET p99 | GET p50 | GET p99 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| memory | 1 | 105,920 | 9,631 | 1.44 | 11.39 | 1.38 | 11.14 |
+| memory | 2 | 132,757 | 12,070 | 1.44 | 4.51 | 1.41 | 4.16 |
+| memory | 3 | 126,460 | 11,498 | 1.42 | 6.02 | 1.38 | 5.73 |
+| durable | 1 | 122,882 | 11,173 | 6.27 | 12.99 | 1.03 | 4.08 |
+| durable | 2 | 126,935 | 11,541 | 6.82 | 11.58 | 0.97 | 3.06 |
+| durable | 3 | 100,239 | 9,114 | 7.46 | 18.18 | 1.03 | 8.38 |
+| cluster | 1 | 29,638 | 2,697 | 69 | 103 | 0.42 | 0.89 |
+| cluster | 2 | 29,265 | 2,664 | 70 | 102 | 0.44 | 0.82 |
+| cluster | 3 | 28,446 | 2,589 | 69 | 132 | 0.49 | 2.86 |
 
-**memory** is `kvs serve` with no `--data-dir`: about **210,000 operations a second** at under a
-millisecond at the median.
+**memory** is `kvs serve` with no `--data-dir`. The processor is the limit, and kvs shared it with the load
+generator and with the other work on the machine. On a quiet machine the version from before v1.1.0 (`f57bc5b`)
+reached 205,000 to 210,000 operations a second in this mode. Run in turns under the same load, v1.3.1 was
+not slower than that version.
 
-**durable** adds `--data-dir`, and every write is flushed to disk before it is acknowledged. When this
-was measured each write had a flush to itself, under the store's one write lock. On this machine a flush
-takes about 3.7ms, so writes topped out near 270 a second however many clients sent them, and two
-hundred connections queued behind each other for **three quarters of a second** at the median. Reads
-waited for whichever flush held the lock, which is the 4ms at their median.
+**durable** adds `--data-dir`, and every write is flushed to disk before it is acknowledged. A flush takes
+about 3.7ms here, and writes that arrive during one share the next. So two hundred connections got about
+**9,000 to 11,500 writes a second**, and a write took about two flushes at the median. Reads do not wait
+for a flush.
 
-**cluster** is three nodes on this one machine with the load on the leader. When this was measured every
-write was a consensus round, one at a time, at about 22ms each (below) — roughly **43 writes a second**,
-and nearly five seconds of queueing at the median under this many connections. The total is low
-because each connection waits for its own write before sending its next read, so the node was
-idle most of the time, and that is why its reads are the fastest in the table: nothing was
-queued ahead of them. They are answered locally without asking the leader, which is also why
-they [may be behind](../clustering/).
+**cluster** is three nodes on this one machine with the load on the leader. A round of consensus takes about
+21ms (below) and carries up to 64 writes. Two hundred connections fill about three rounds, which is the 69ms
+at the median, and it comes to about **2,600 writes a second**. The total is lower than in the other modes
+because each connection waits for its own write before it sends its next read. Reads are answered
+locally without asking the leader, which is why they are fast and why they
+[may be behind](../clustering/).
+
+An earlier set of three runs per mode, with a load average of 7 to 23, came out between 59,000 and 120,000
+operations a second in memory, 55,000 and 154,000 durable, and 19,000 and 29,000 in a cluster.
 
 ## Per operation
 
-`make bench BENCH_COUNT=6`, median of the six runs. The RESP rows come from a second run of that
-package alone, after something else on the machine ran through the first:
+`make bench BENCH_COUNT=6`, the median of the six runs with the range of the times:
 
-| Benchmark | What it is | ns/op | B/op | allocs/op |
-|---|---|---:|---:|---:|
-| `BenchmarkPut` | in-memory write | 103 | 144 | 2 |
-| `BenchmarkPutParallel` | the same, from every core | 165 | 144 | 2 |
-| `BenchmarkGet` | in-memory read | 62 | 32 | 1 |
-| `BenchmarkGetParallel` | the same, from every core | 106 | 32 | 1 |
-| `BenchmarkPutDurable` | write with the append log | 3,750,000 | 4,662 | 8 |
-| `BenchmarkRESPSet` | `SET` through go-redis over loopback | 15,070 | 5,469 | 32 |
-| `BenchmarkRESPGet` | `GET` through go-redis over loopback | 14,490 | 3,560 | 22 |
-| `BenchmarkRESPSetParallel` | `SET` from every core, one client pool | 9,690 | 5,481 | 32 |
-| `BenchmarkClusterPut` | write through a three-node cluster | 22,200,000 | 145,000 | 620 |
+| Benchmark | What it is | ns/op | Range | B/op | allocs/op |
+|---|---|---:|---:|---:|---:|
+| `BenchmarkPut` | in-memory write | 326 | 289–368 | 176 | 2 |
+| `BenchmarkPutParallel` | the same, from every core | 556 | 347–652 | 176 | 2 |
+| `BenchmarkGet` | in-memory read | 151 | 136–171 | 48 | 1 |
+| `BenchmarkGetParallel` | the same, from every core | 146 | 117–166 | 48 | 1 |
+| `BenchmarkPutDurable` | write with the append log, one writer | 3,740,000 | 3,710,000–3,770,000 | 1,126 | 12 |
+| `BenchmarkPutDurableParallel` | the same, many writers | 148,000 | 146,000–150,000 | 1,054 | 10 |
+| `BenchmarkRESPSet` | `SET` through go-redis over loopback | 46,900 | 24,500–52,600 | 761 | 22 |
+| `BenchmarkRESPGet` | `GET` through go-redis over loopback | 44,400 | 39,700–76,800 | 432 | 16 |
+| `BenchmarkRESPSetParallel` | `SET` from every core, one client pool | 12,300 | 10,200–14,400 | 765 | 22 |
+| `BenchmarkClusterPut` | write through a three-node cluster, one writer | 21,400,000 | 20,600,000–22,700,000 | 148,000 | 645 |
+| `BenchmarkClusterPutParallel` | the same, 50 writers | 2,430,000 | 2,050,000–2,880,000 | 34,900 | 345 |
 
-The store's parallel runs are slower per operation than its serial ones because every caller
-shares its one lock; they are there so that sharding it has something to beat.
+The in-memory and RESP times suffered most from the other work. `f57bc5b` on a quiet machine took 103ns for
+`BenchmarkPut` and 62ns for `BenchmarkGet`. Compare two builds in alternating runs on your own machine rather than
+against this table.
 
-## What has changed since
+## What v1.2.0 changed
 
-Writes that arrive together now share a flush, and in a cluster a round of consensus. One client on its
+Since v1.2.0, writes that arrive together share a flush, and in a cluster a round of consensus. One client on its
 own is no faster, because it still pays for a whole flush or round itself. These compare the build before
 those changes with the one after, on the same machine, in alternating runs, with other work going on.
 Read them as ratios rather than against the tables above.
