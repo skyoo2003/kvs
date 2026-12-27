@@ -716,3 +716,89 @@ func TestRESPSetRefusesATimeBeforeTheEpoch(t *testing.T) {
 	}
 	client.do("$3"+respCRLF+"old"+respCRLF, "GET", "k")
 }
+
+// Redis takes a time centuries away, and clients use one to mean "practically never".
+func TestRESPTakesAnExpiryCenturiesAway(t *testing.T) {
+	const farAway = 9999999999 // Seconds. As a time it is in 2286, as a duration it is 317 years.
+
+	dir := t.TempDir()
+	store, err := OpenStore(Config{DataDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := newRESPClient(t, store)
+
+	seconds, millis := strconv.Itoa(farAway), strconv.Itoa(farAway*1000)
+	relative, absolute := int64(farAway), farAway-time.Now().Unix()
+	for i, test := range []struct {
+		command string
+		ttl     int64
+	}{
+		{"SET KEY v EX " + seconds, relative},
+		{"SET KEY v PX " + millis, relative},
+		{"SET KEY v EXAT " + seconds, absolute},
+		{"SET KEY v PXAT " + millis, absolute},
+		{"GETEX KEY EX " + seconds, relative},
+		{"GETEX KEY EXAT " + seconds, absolute},
+		{"SETEX KEY " + seconds + " v", relative},
+		{"PSETEX KEY " + millis + " v", relative},
+		{"EXPIRE KEY " + seconds, relative},
+		{"PEXPIRE KEY " + millis, relative},
+		{"EXPIREAT KEY " + seconds, absolute},
+		{"PEXPIREAT KEY " + millis, absolute},
+	} {
+		key := "k" + strconv.Itoa(i)
+		client.do("+OK"+respCRLF, "SET", key, "v")
+
+		want := "+OK" + respCRLF
+		switch {
+		case strings.HasPrefix(test.command, "GETEX"):
+			want = "$1" + respCRLF + "v" + respCRLF
+		case strings.Contains(test.command, "EXPIRE"):
+			want = ":1" + respCRLF
+		}
+		client.do(want, strings.Fields(strings.Replace(test.command, "KEY", key, 1))...)
+
+		// The clock may have moved on by a few seconds on a slow machine.
+		for command, unit := range map[string]int64{"TTL": 1, "PTTL": 1000} {
+			client.send(command, key)
+			got, parseErr := strconv.ParseInt(strings.TrimPrefix(client.readLine(), ":"), 10, 64)
+			if parseErr != nil || got > (test.ttl+1)*unit || got < (test.ttl-30)*unit {
+				t.Errorf("%s: %s = %d (%v), want about %d", test.command, command, got, parseErr, test.ttl*unit)
+			}
+		}
+	}
+
+	// The time has to survive being written to the log and read back.
+	if err = store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if store, err = OpenStore(Config{DataDir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	newRESPClient(t, store).do(":12"+respCRLF, "DBSIZE")
+}
+
+// Past the last time the log can hold, a key is refused and left as it was.
+func TestRESPRefusesAnExpiryItCannotStore(t *testing.T) {
+	store, err := OpenStore(Config{DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	client := newRESPClient(t, store)
+	client.do("+OK"+respCRLF, "SET", "k", "old")
+
+	for unit, amounts := range map[string][2]string{
+		"EX": {"250000000000", "250000000001"}, "EXAT": {"250000000000", "250000000001"},
+		"PX": {"250000000000000", "250000000000001"}, "PXAT": {"250000000000000", "250000000000001"},
+	} {
+		client.do("+OK"+respCRLF, "SET", "edge", "v", unit, amounts[0])
+		for _, amount := range []string{amounts[1], "9223372036854775807"} {
+			client.do("-ERR invalid expire time in 'set' command"+respCRLF, "SET", "k", "new", unit, amount)
+		}
+	}
+	client.do("$3"+respCRLF+"old"+respCRLF, "GET", "k")
+	client.do(":-1"+respCRLF, "TTL", "k")
+}
