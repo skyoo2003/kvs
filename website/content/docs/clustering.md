@@ -1,6 +1,8 @@
 ---
 title: "Durability and Clustering"
 weight: 5
+group: "Operations"
+description: "What --data-dir and --raft-addr promise, what they do not, and how to recover."
 ---
 
 kvs keeps everything in memory unless you ask it not to. `--data-dir` makes the keyspace

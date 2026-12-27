@@ -1,6 +1,8 @@
 ---
 title: "CLI Usage"
 weight: 2
+group: "Getting started"
+description: "Every command and flag, and how to set them from a config file or the environment."
 ---
 
 The `kvs` binary exposes a Cobra-based CLI for interacting with the key-value store.

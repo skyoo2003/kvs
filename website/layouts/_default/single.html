@@ -1,6 +1,26 @@
 {{ define "main" }}
-<article class="doc">
-  <h1>{{ .Title }}</h1>
-  {{ .Content }}
-</article>
+{{- $pages := (site.GetPage "/docs").RegularPages }}
+<div class="docs">
+  <aside class="sidebar"><nav aria-label="Documentation">{{ partial "docs-nav.html" . }}</nav></aside>
+  <details class="mobile-nav">
+    <summary>Documentation menu</summary>
+    <nav aria-label="Documentation">{{ partial "docs-nav.html" . }}</nav>
+  </details>
+  <article class="doc">
+    <h1>{{ .Title }}</h1>
+    {{ .Content | replaceRE `(?s)<table>.*?</table>` `<div class="table-wrap" role="region" aria-label="Table" tabindex="0">$0</div>` | safeHTML }}
+    <nav class="pager" aria-label="Previous and next page">
+      {{- with $pages.Prev . }}
+      <a href="{{ .RelPermalink }}" rel="prev"><small>Previous</small>{{ .Title }}</a>
+      {{- end }}
+      {{- with $pages.Next . }}
+      <a class="next" href="{{ .RelPermalink }}" rel="next"><small>Next</small>{{ .Title }}</a>
+      {{- end }}
+    </nav>
+  </article>
+  <aside class="toc">
+    <p>On this page</p>
+    {{ .TableOfContents }}
+  </aside>
+</div>
 {{ end }}

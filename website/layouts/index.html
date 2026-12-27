@@ -1,18 +1,83 @@
 {{ define "main" }}
-<section class="hero">
-  <h1>KVS</h1>
-  <p class="tagline">A small key-value store that speaks RESP to your Redis client.</p>
-</section>
-<section class="intro">
-  <p>KVS is a lightweight key-value store and server written in Go. Import it into your Go programs, or run it as a server that existing Redis and Valkey clients can connect to. It answers a <a href="{{ "docs/redis-api/" | relURL }}">subset of Redis commands</a>, and serves the same keyspace over HTTP and gRPC.</p>
-</section>
-<section class="quick-links">
-  <h2>Documentation</h2>
-  <ul>
-    <li><a href="{{ "docs/overview/" | relURL }}">Overview</a> &mdash; Project introduction and features</li>
-    <li><a href="{{ "docs/cli/" | relURL }}">CLI Usage</a> &mdash; Command-line interface guide</li>
-    <li><a href="{{ "docs/contributing/" | relURL }}">Contributing</a> &mdash; How to contribute</li>
-    <li><a href="{{ "docs/release/" | relURL }}">Release</a> &mdash; Release process information</li>
-  </ul>
-</section>
+{{- $repo := .Site.Params.repo }}
+<div class="home">
+  <section class="hero">
+    <p class="pill">Open source &middot; Written in Go &middot; Apache 2.0</p>
+    <h1>A small key-value store that speaks RESP to your Redis client</h1>
+    <p class="lead">Run it as a server that existing Redis and Valkey clients connect to, or import it into a Go program. Keep the keyspace in memory, on disk, or across a Raft cluster.</p>
+    <ul class="chips" aria-label="Interfaces">
+      <li>RESP2 / RESP3</li>
+      <li>HTTP</li>
+      <li>gRPC</li>
+      <li>Go library</li>
+      <li>Docker</li>
+    </ul>
+    <p class="actions">
+      <a class="button primary" href="{{ "docs/overview/#installation" | relURL }}">Get started</a>
+      <a class="button" href="{{ "docs/redis-api/" | relURL }}">Supported commands</a>
+      <a class="button" href="{{ $repo }}">GitHub</a>
+    </p>
+  </section>
+
+  <figure class="showcase">
+    {{ highlight `$ kvs serve --data-dir /var/lib/kvs
+
+$ redis-cli -p 6379 set greeting hello
+OK
+$ curl http://localhost:3456/v1/keys/greeting
+{"key":"greeting","value":"hello"}` "console" }}
+    <figcaption>Written over RESP, read over HTTP, and still there after a restart.</figcaption>
+  </figure>
+
+  <section>
+    <h2>Get started</h2>
+    {{ partial "cards.html" (slice
+      (dict "icon" "server" "title" "Run the server"
+        "text" "Install the binary with Go or start the container. HTTP, gRPC, and RESP are all on by default."
+        "links" (slice (slice "Installation" "docs/overview/#installation") (slice "CLI flags" "docs/cli/")))
+      (dict "icon" "plug" "title" "Connect a Redis client"
+        "text" "`redis-cli`, `go-redis`, and `node-redis` connect directly. kvs answers a subset of Redis commands, not all of them."
+        "links" (slice (slice "Supported commands" "docs/redis-api/#supported-commands") (slice "Not implemented" "docs/redis-api/#not-implemented")))
+      (dict "icon" "code" "title" "Embed it in Go"
+        "text" "Import `pkg/kvs` for a thread-safe store with `Get`, `Put`, and `Delete`, without running a server."
+        "links" (slice (slice "Library example" "docs/overview/#library") (slice "Go reference" "https://pkg.go.dev/github.com/skyoo2003/kvs/pkg/kvs")))
+      (dict "icon" "network" "title" "Start a cluster"
+        "text" "Run three nodes with `--raft-addr`. If the leader dies, the others elect a new one and writes carry on."
+        "links" (slice (slice "Clustering guide" "docs/clustering/#clustering")))
+    ) }}
+  </section>
+
+  <section>
+    <h2>Before you rely on it</h2>
+    {{ partial "cards.html" (slice
+      (dict "icon" "layers" "title" "One keyspace, three protocols"
+        "text" "A key written over RESP is readable over HTTP and gRPC, and the other way round."
+        "links" (slice (slice "HTTP API" "docs/http-api/") (slice "Redis API" "docs/redis-api/")))
+      (dict "icon" "disk" "title" "Acknowledged writes are on disk"
+        "text" "With `--data-dir`, the log is synced before a write is answered. Without it, a restart starts empty."
+        "links" (slice (slice "Durability" "docs/clustering/#durability")))
+      (dict "icon" "check" "title" "A stable v1"
+        "text" "The protocols, the command line, and the Go library have a written promise about what will not break until v2."
+        "links" (slice (slice "What v1 covers" "docs/compatibility/#what-v1-covers")))
+      (dict "icon" "lock" "title" "Security is up to you"
+        "text" "There is no TLS, and no password until you set one. HTTP and gRPC listen on every interface by default."
+        "links" (slice (slice "Trust boundary" "docs/compatibility/#trust-boundary")))
+    ) }}
+  </section>
+
+  <section>
+    <h2>Project</h2>
+    {{ partial "cards.html" (slice
+      (dict "icon" "tag" "title" "Releases"
+        "text" "Binaries, container images, and the notes for each version."
+        "links" (slice (slice "All releases" (printf "%s/releases" $repo))))
+      (dict "icon" "gauge" "title" "Performance"
+        "text" "Measured numbers for each mode, and the commands that reproduce them."
+        "links" (slice (slice "Benchmarks" "docs/performance/")))
+      (dict "icon" "branch" "title" "Contributing"
+        "text" "Development commands, and what a pull request needs."
+        "links" (slice (slice "Contributing guide" "docs/contributing/") (slice "Issues" (printf "%s/issues" $repo))))
+    ) }}
+  </section>
+</div>
 {{ end }}

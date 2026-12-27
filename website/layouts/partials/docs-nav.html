@@ -1,0 +1,10 @@
+{{- $current := . -}}
+{{- $group := "" -}}
+<ul>
+  {{- range (site.GetPage "/docs").RegularPages }}
+  {{- if ne .Params.group $group }}{{ $group = .Params.group }}
+  <li class="nav-group">{{ $group }}</li>
+  {{- end }}
+  <li><a href="{{ .RelPermalink }}"{{ if eq . $current }} aria-current="page"{{ end }}>{{ .Title }}</a></li>
+  {{- end }}
+</ul>

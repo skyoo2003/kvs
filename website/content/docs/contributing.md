@@ -1,6 +1,8 @@
 ---
 title: "Contributing"
 weight: 8
+group: "Project"
+description: "Development commands and pull request guidelines."
 ---
 
 Contributions are welcome! See [`CONTRIBUTING.md`](https://github.com/skyoo2003/kvs/blob/main/CONTRIBUTING.md) for the full guide.

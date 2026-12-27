@@ -1,9 +1,9 @@
 ---
 title: "Redis API"
 weight: 4
+group: "APIs"
+description: "The supported RESP commands, and where their behaviour differs from Redis."
 ---
-
-# Redis and Valkey compatible API
 
 kvs speaks RESP2 and RESP3, the protocols Redis and Valkey clients use, so existing tooling connects
 without a shim: `redis-cli`, `redis-benchmark`, `go-redis`, `node-redis`, and other clients.

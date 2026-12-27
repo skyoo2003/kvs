@@ -1,25 +1,53 @@
 <!DOCTYPE html>
-<html lang="{{ .Site.LanguageCode }}">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{{ if .Title }}{{ .Title }} | {{ end }}{{ .Site.Title }}</title>
+  {{- $title := .Site.Title }}
+  {{- if not .IsHome }}{{ $title = printf "%s | %s" .Title .Site.Title }}{{ end }}
+  <title>{{ $title }}</title>
+  {{- with .Description }}
+  <meta name="description" content="{{ . }}">
+  <meta property="og:description" content="{{ . }}">
+  {{- end }}
+  <meta property="og:title" content="{{ $title }}">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="{{ .Permalink }}">
+  <link rel="canonical" href="{{ .Permalink }}">
+  <link rel="icon" type="image/svg+xml" href="{{ "favicon.svg" | relURL }}">
   <link rel="stylesheet" href="{{ "css/style.css" | relURL }}">
+  <script>
+    // Before first paint, so a saved theme does not flash.
+    try { if (localStorage.theme) document.documentElement.dataset.theme = localStorage.theme } catch {}
+  </script>
+  <script src="{{ "js/site.js" | relURL }}" defer></script>
 </head>
 <body>
-  <header>
-    <nav>
-      <a href="{{ .Site.Home.RelPermalink }}" class="logo">KVS</a>
-      {{ range .Site.Menus.main }}
-      <a href="{{ .URL | relURL }}" {{ if eq $.RelPermalink .URL }}class="active"{{ end }}>{{ .Name }}</a>
-      {{ end }}
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav aria-label="Main">
+      <a href="{{ .Site.Home.RelPermalink }}" class="logo"><img src="{{ "favicon.svg" | relURL }}" alt="" width="24" height="24">KVS</a>
+      {{- range .Site.Menus.main }}
+      <a class="nav-link" href="{{ .URL }}"{{ if eq $.RelPermalink .URL }} aria-current="page"{{ else if and (ne .PageRef "/") (hasPrefix $.RelPermalink .URL) }} aria-current="true"{{ end }}>{{ .Name }}</a>
+      {{- end }}
+      <a class="nav-link" href="{{ .Site.Params.repo }}">GitHub</a>
     </nav>
+    <button type="button" id="search-open" class="search-open" aria-label="Search documentation" hidden>{{ partial "icon.html" "search" }}<span>Search</span><kbd>/</kbd></button>
+    <button type="button" id="theme-toggle" class="icon-button" aria-label="Switch between light and dark theme" hidden>{{ partial "icon.html" "theme" }}</button>
   </header>
-  <main>
+  <main id="main" tabindex="-1">
     {{ block "main" . }}{{ end }}
   </main>
-  <footer>
-    <p>&copy; 2020-2026 Sung-Kyu Yoo &middot; Apache License 2.0</p>
+  <footer class="site-footer">
+    <p>&copy; 2020-2026 Sung-Kyu Yoo &middot; <a href="{{ .Site.Params.repo }}/blob/main/LICENSE">Apache License 2.0</a></p>
   </footer>
+  <dialog id="search" aria-label="Search documentation" data-index="{{ "index.json" | relURL }}">
+    <form method="dialog">
+      <input type="search" id="search-input" placeholder="Search documentation" aria-label="Search documentation" autocomplete="off" spellcheck="false">
+      <button>Close</button>
+    </form>
+    <p id="search-status" role="status"></p>
+    <ul id="search-results"></ul>
+  </dialog>
 </body>
 </html>

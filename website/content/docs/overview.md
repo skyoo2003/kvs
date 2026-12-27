@@ -1,6 +1,8 @@
 ---
 title: "Overview"
 weight: 1
+group: "Getting started"
+description: "What kvs is, how to install it, and a first run as a server or a Go library."
 ---
 
 KVS is a lightweight key-value store and server written in Go. Import it as a library, or run it as a server that existing Redis and Valkey clients can connect to. The server answers a [subset of Redis commands](../redis-api/), not all of them, and serves the same keyspace over HTTP and gRPC. The keyspace lives in memory by default, and on disk or across a cluster when asked.
