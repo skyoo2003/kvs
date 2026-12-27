@@ -1,6 +1,8 @@
 ---
 title: "Compatibility"
 weight: 7
+group: "Operations"
+description: "What v1 will not break, what it leaves out, and the trust boundary."
 ---
 
 A `v1` tag is a promise: what this page lists will not break until `v2`, and what it does not

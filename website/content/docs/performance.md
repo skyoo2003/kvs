@@ -1,6 +1,8 @@
 ---
 title: "Performance"
 weight: 6
+group: "Operations"
+description: "Measured throughput and latency in each mode, and how to reproduce the numbers."
 ---
 
 These numbers are a baseline to compare later changes against, not a promise:

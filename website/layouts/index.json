@@ -1,0 +1,18 @@
+{{- /* One entry per h2/h3 section, so a search result links to the section and not only the page. */ -}}
+{{- $entries := slice -}}
+{{- range where site.RegularPages "Section" "docs" -}}
+  {{- $page := . -}}
+  {{- range split (replaceRE `<h[23] id=` "@@SECTION@@" .Content) "@@SECTION@@" -}}
+    {{- $url := $page.RelPermalink -}}
+    {{- $heading := "" -}}
+    {{- $body := . -}}
+    {{- with findRESubmatch `(?s)^"([^"]+)">(.*?)<a class="anchor".*?</h[23]>` . 1 -}}
+      {{- $url = printf "%s#%s" $url (index . 0 1) -}}
+      {{- $heading = index . 0 2 | plainify | htmlUnescape -}}
+      {{- $body = strings.TrimPrefix (index . 0 0) $body -}}
+    {{- end -}}
+    {{- $text := replaceRE `\s+` " " ($body | plainify | htmlUnescape) | strings.TrimSpace -}}
+    {{- $entries = $entries | append (dict "page" $page.Title "heading" $heading "url" $url "text" $text) -}}
+  {{- end -}}
+{{- end -}}
+{{- $entries | jsonify -}}

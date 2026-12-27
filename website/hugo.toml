@@ -1,16 +1,26 @@
 baseURL = 'https://skyoo2003.github.io/kvs/'
-languageCode = 'en-us'
 title = 'KVS Documentation'
+
+[params]
+  repo = "https://github.com/skyoo2003/kvs"
 
 [menu]
   [[menu.main]]
     name = "Home"
-    url = "/"
+    pageRef = "/"
     weight = 1
   [[menu.main]]
     name = "Documentation"
-    url = "/docs/"
+    pageRef = "/docs"
     weight = 2
+
+# The JSON output is the search index, from layouts/index.json.
+[outputs]
+  home = ["HTML", "JSON"]
 
 [markup.goldmark.renderer]
   unsafe = true
+
+# Classes instead of inline colours, so code follows the light and dark themes.
+[markup.highlight]
+  noClasses = false

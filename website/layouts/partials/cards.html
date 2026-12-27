@@ -1,0 +1,13 @@
+<ul class="cards">
+  {{- range . }}
+  <li>
+    <h3>{{ partial "icon.html" .icon }}{{ .title }}</h3>
+    <p>{{ .text | markdownify }}</p>
+    <p class="card-links">
+      {{- range .links }}
+      <a href="{{ index . 1 | relURL }}">{{ index . 0 }}</a>
+      {{- end }}
+    </p>
+  </li>
+  {{- end }}
+</ul>

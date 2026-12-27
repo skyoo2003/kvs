@@ -1,6 +1,8 @@
 ---
 title: "Release Process"
 weight: 9
+group: "Project"
+description: "How a version gets cut and what comes out of it."
 ---
 
 A release is one tag push. Everything else — binaries, checksums, the container image, the
@@ -161,6 +163,9 @@ The Hugo site at [skyoo2003.github.io/kvs](https://skyoo2003.github.io/kvs/) is 
 `CONTRIBUTING.md`. Hugo builds into `website/public/`, which
 `actions/upload-pages-artifact` and `actions/deploy-pages` publish. It needs the repository's Pages
 setting to deploy from GitHub Actions.
+
+A page's front matter places it: `weight` orders the sidebar, `group` is the heading it sits under, and
+`description` is its line on the documentation index.
 
 ## Further Reading
 

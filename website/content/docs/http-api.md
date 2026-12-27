@@ -1,6 +1,8 @@
 ---
 title: "HTTP API"
 weight: 3
+group: "APIs"
+description: "The JSON endpoints for keys and health checks, with their status codes."
 ---
 
 The HTTP server exposes a JSON REST API for key-value operations.
