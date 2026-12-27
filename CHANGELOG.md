@@ -1,3 +1,6 @@
+## [v1.3.2](https://github.com/skyoo2003/kvs/releases/tag/v1.3.2) - 2026-12-28
+### Fixed
+* Every command that takes an expiry accepts more than 9223372036 seconds, such as `EXAT 9999999999`, as Redis does. They used to answer "invalid expire time". The limit is now 250000000000 seconds. ([#361](https://github.com/skyoo2003/kvs/issues/361))
 ## [v1.3.1](https://github.com/skyoo2003/kvs/releases/tag/v1.3.1) - 2026-12-27
 ### Fixed
 * A first node that lost its disk no longer fails to start with "bootstrap only works on new clusters" when its running cluster reaches it while it starts. ([#345](https://github.com/skyoo2003/kvs/issues/345))

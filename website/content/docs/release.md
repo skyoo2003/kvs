@@ -156,7 +156,7 @@ after another.
 | v1.0.0 | 1 | 1 |
 | v1.1.0 | 2 | 1 and 2 |
 | v1.2.0 | 3 | 1 to 3 |
-| v1.3.0 and v1.3.1 | 4 | 1 to 4 |
+| v1.3.0 to v1.3.2 | 4 | 1 to 4 |
 
 **From v1.0.0, the Go import path changes** to `github.com/skyoo2003/kvs/pkg/kvs`, as above.
 
