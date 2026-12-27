@@ -10,10 +10,11 @@
     <h1>{{ .Title }}</h1>
     {{ .Content | replaceRE `(?s)<table>.*?</table>` `<div class="table-wrap" role="region" aria-label="Table" tabindex="0">$0</div>` | safeHTML }}
     <nav class="pager" aria-label="Previous and next page">
-      {{- with $pages.Prev . }}
+      {{- /* Hugo counts these from the end of the list, so Next is the page before. */}}
+      {{- with $pages.Next . }}
       <a href="{{ .RelPermalink }}" rel="prev"><small>Previous</small>{{ .Title }}</a>
       {{- end }}
-      {{- with $pages.Next . }}
+      {{- with $pages.Prev . }}
       <a class="next" href="{{ .RelPermalink }}" rel="next"><small>Next</small>{{ .Title }}</a>
       {{- end }}
     </nav>
