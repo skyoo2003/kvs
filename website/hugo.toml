@@ -1,5 +1,7 @@
 baseURL = 'https://skyoo2003.github.io/kvs/'
 title = 'KVS Documentation'
+# No page has tags or categories, so their list pages would be empty.
+disableKinds = ['taxonomy', 'term']
 
 [params]
   repo = "https://github.com/skyoo2003/kvs"
