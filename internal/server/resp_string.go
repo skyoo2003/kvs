@@ -28,12 +28,11 @@ const (
 	respErrStringTooLong = "ERR string exceeds maximum allowed size (proto-max-bulk-len)"
 )
 
-// Expiry amounts are bounded so that turning a relative expiry into a time.Duration cannot
-// overflow: a Duration is int64 nanoseconds, which runs out after about 292 years. Without the
-// bound "EXPIRE key 9223372036854775807" wrapped into the past and deleted the key instead.
+// An expiry is stored as RFC 3339 text, whose last year is 9999. This bound keeps an expiry inside
+// that year, whether it is counted from 1970 or, until 2077, from now.
 const (
-	respMaxExpirySeconds = math.MaxInt64 / int64(time.Second)
-	respMaxExpiryMillis  = math.MaxInt64 / int64(time.Millisecond)
+	respMaxExpirySeconds int64 = 250_000_000_000
+	respMaxExpiryMillis        = respMaxExpirySeconds * 1000
 )
 
 var (
@@ -94,13 +93,14 @@ func respStringOf(entry kvs.Entry) (string, error) {
 	return value, nil
 }
 
-// respExpiryAt turns one of the EX, PX, EXAT, or PXAT options into an absolute instant.
+// respExpiryAt turns one of the EX, PX, EXAT, or PXAT options into an absolute instant. It does not
+// go through time.Duration, which runs out after about 292 years.
 func respExpiryAt(unit string, value int64, now time.Time) (time.Time, bool) {
 	switch unit {
 	case respUnitEX:
-		return now.Add(time.Duration(value) * time.Second), true
+		return time.Unix(now.Unix()+value, int64(now.Nanosecond())), true
 	case respUnitPX:
-		return now.Add(time.Duration(value) * time.Millisecond), true
+		return time.Unix(now.Unix()+value/1000, int64(now.Nanosecond())+value%1000*int64(time.Millisecond)), true
 	case respUnitEXAT:
 		return time.Unix(value, 0), true
 	case respUnitPXAT:
@@ -111,7 +111,7 @@ func respExpiryAt(unit string, value int64, now time.Time) (time.Time, bool) {
 }
 
 // respExpiryFits reports whether value is a usable amount for unit. A value beyond the range
-// wraps into the past once converted, which would silently drop the key.
+// could not be stored, or would wrap into the past and silently drop the key.
 func respExpiryFits(unit string, value int64) bool {
 	limit := respMaxExpirySeconds
 	if unit == respUnitPX || unit == respUnitPXAT {

@@ -209,12 +209,10 @@ func (c *respConn) cmdTTL(args [][]byte) error {
 			return nil
 		}
 
-		remaining := entry.ExpiresAt.Sub(tx.Now())
-		if strings.EqualFold(string(args[0]), respCmdPTTL) {
-			result = remaining.Milliseconds()
-		} else {
-			// Redis rounds the remaining seconds up, so a key with 900ms left reports 1.
-			result = int64(remaining.Round(time.Second) / time.Second)
+		result = entry.ExpiresAt.UnixMilli() - tx.Now().UnixMilli()
+		if !strings.EqualFold(string(args[0]), respCmdPTTL) {
+			// Redis rounds to the nearest second, so a key with 900ms left reports 1.
+			result = (result + 500) / 1000
 			if result == 0 {
 				result = 1
 			}

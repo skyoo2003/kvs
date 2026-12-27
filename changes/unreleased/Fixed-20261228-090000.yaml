@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Every command that takes an expiry accepts one more than 292 years away, such as `EXAT 9999999999`, as Redis does. They used to answer "invalid expire time". The limit is now 250000000000 seconds.'
+time: 2026-12-28T09:00:00.000000+09:00
+custom:
+  Issue: "361"
