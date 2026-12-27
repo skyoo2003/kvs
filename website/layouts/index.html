@@ -52,7 +52,7 @@ $ curl http://localhost:3456/v1/keys/greeting
     {{ partial "cards.html" (slice
       (dict "icon" "layers" "title" "One keyspace, three protocols"
         "text" "A key written over RESP is readable over HTTP and gRPC, and the other way round."
-        "links" (slice (slice "HTTP API" "docs/http-api/") (slice "Redis API" "docs/redis-api/")))
+        "links" (slice (slice "HTTP API" "docs/http-api/") (slice "gRPC API" "docs/grpc-api/") (slice "Redis API" "docs/redis-api/")))
       (dict "icon" "disk" "title" "Acknowledged writes are on disk"
         "text" "With `--data-dir`, the log is synced before a write is answered. Without it, a restart starts empty."
         "links" (slice (slice "Durability" "docs/clustering/#durability")))

@@ -21,7 +21,12 @@ $ kvs serve --resp-addr :6379
 $ kvs serve --resp-addr none
 $ kvs serve --data-dir /var/lib/kvs                     # keep the keyspace across restarts
 $ kvs serve --data-dir /var/lib/kvs \
-            --raft-addr 10.0.0.1:7901                   # run as a cluster node
+            --raft-addr 10.0.0.1:7901 \
+            --resp-addr 10.0.0.1:6379                   # first node of a cluster
+$ kvs serve --data-dir /var/lib/kvs \
+            --raft-addr 10.0.0.2:7901 \
+            --resp-addr 10.0.0.2:6379 \
+            --join 10.0.0.1:6379                        # join that cluster
 $ kvs --config config.yaml serve
 ```
 
@@ -32,7 +37,7 @@ $ kvs --config config.yaml serve
 | `--resp-addr` | Redis/Valkey (RESP) listen address, `none` to disable | `127.0.0.1:6379` |
 | `--data-dir` | Directory to keep the keyspace in; empty keeps it in memory only | — (in memory) |
 | `--raft-addr` | Address the other cluster nodes reach this one on; enables clustering | — (no cluster) |
-| `--join` | Redis address of a node already in the cluster; omit on the first node | — (starts a cluster) |
+| `--join` | Redis address of a node already in the cluster; omit on the first node. Ignored without `--raft-addr` | — (starts a cluster) |
 | `--node-id` | Stable identity, and the address clients are redirected to | `--resp-addr` |
 | `--config` | Path to Viper-compatible config file | — |
 
@@ -96,6 +101,14 @@ $ kvs version
 $ kvs -v
 ```
 
+A release binary prints its version without the `v`, such as `1.3.1`. One built from source, with `go install`
+too, prints `dev`. `go version -m $(which kvs)` shows the module version of such a binary.
+
+### `completion` and `help`
+
+`kvs completion <shell>` prints a completion script for `bash`, `zsh`, `fish`, or `powershell`.
+`kvs help <command>` prints the same text as `--help`.
+
 ## Available Flags
 
 | Flag | Description |
@@ -108,6 +121,7 @@ $ kvs -v
 
 - [Overview](../overview/) — library usage and installation
 - [HTTP API](../http-api/) — REST endpoint details
+- [gRPC API](../grpc-api/) — the service, its status codes, and how to call it
 - [Redis API](../redis-api/) — supported RESP commands and behaviour notes
 - [Durability and Clustering](../clustering/) — what `--data-dir` and `--raft-addr` promise
 - [Go package reference](https://pkg.go.dev/github.com/skyoo2003/kvs/pkg/kvs)

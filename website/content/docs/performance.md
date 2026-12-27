@@ -1,6 +1,6 @@
 ---
 title: "Performance"
-weight: 6
+weight: 7
 group: "Operations"
 description: "Measured throughput and latency in each mode, and how to reproduce the numbers."
 ---

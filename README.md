@@ -12,7 +12,7 @@ and serves the same keyspace over HTTP and gRPC.
 ## Features
 
 - **Key-value store** — thread-safe `Store` with `Get`, `Put`, `Delete`; in memory unless given a data directory
-- **HTTP server** — JSON REST API at `/v1/keys/{key}` with health check at `/healthz`
+- **HTTP server** — JSON REST API at `/v1/keys/{key}` with a liveness check at `/healthz` and a readiness check at `/readyz`
 - **gRPC server** — protobuf-based KV service with gRPC health checking
 - **Redis/Valkey API** — RESP2 and RESP3 server on `127.0.0.1:6379`, so `redis-cli`, `go-redis`, and `node-redis` connect directly; streams, blocking commands, and ACLs are not implemented
 - **Durability** — `--data-dir` appends every change to a log and replays it at startup, so the keyspace survives a restart
@@ -22,6 +22,17 @@ and serves the same keyspace over HTTP and gRPC.
 - **Docker** — container images published to `ghcr.io/skyoo2003/kvs`
 
 ## Installation
+
+### Homebrew
+
+```sh
+brew install skyoo2003/tap/kvs
+```
+
+### Release binaries
+
+Archives for macOS, Linux, and Windows, with their checksums, are on the
+[releases page](https://github.com/skyoo2003/kvs/releases/latest).
 
 ### From source
 
@@ -41,17 +52,17 @@ docker run -p 3456:3456 -p 3457:3457 -p 6379:6379 \
 ### CLI
 
 ```sh
-$ kvs serve                          # start HTTP (:3456) and gRPC (:3457) servers
+$ kvs serve                          # HTTP (:3456), gRPC (:3457), RESP (127.0.0.1:6379)
 $ kvs serve --http-addr :8080        # custom HTTP address
 $ kvs serve --grpc-addr :50051       # custom gRPC address
 $ kvs serve --resp-addr :6379        # expose RESP beyond loopback
 $ kvs serve --resp-addr none         # disable the RESP listener
 $ kvs serve --data-dir /var/lib/kvs  # keep the keyspace across restarts
-$ kvs serve --raft-addr :7901        # run as a cluster node
-$ kvs serve --join host:6379         # join an existing cluster
 $ kvs --config config.yaml serve     # load addresses from Viper config
 $ kvs version                        # print version
 ```
+
+A cluster node needs several of these flags together. See [Clustering](#clustering).
 
 ### Library
 
@@ -161,7 +172,7 @@ What that does and does not promise:
 - A write is acknowledged only once a majority has it on disk, so an acknowledged write survives
   losing a minority of the cluster. That is strong consistency, at one consensus round per write.
 - **Writes stop during an election.** Measured on three nodes on one machine, they came back
-  between 1.3 and 3.0 seconds after the leader was stopped, over eight runs; expect longer over a
+  between 1.3 and 3.0 seconds after the leader was stopped, over eight runs in August 2026; expect longer over a
   real network. There is no way around the gap — the cluster is choosing who may accept writes.
 - Reads are answered by any node, from its own copy, and may be behind the leader. A node that has just
   started refuses them until it has caught up.

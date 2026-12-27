@@ -4,9 +4,9 @@ Thanks for your interest in contributing!
 
 ## Prerequisites
 
-- Go 1.24+
+- Go 1.26+, as `go.mod` says
 - Make
-- golangci-lint v2 (installed automatically by CI, or via [golangci-lint](https://golangci-lint.run/usage/install/)) — `.golangci.yaml` is v2-only, so a v1 binary will refuse to load it
+- golangci-lint v2 (installed automatically by CI, or via [golangci-lint](https://golangci-lint.run/docs/welcome/install/)) — `.golangci.yaml` is v2-only, so a v1 binary will refuse to load it
 
 ## Project Structure
 
@@ -60,19 +60,21 @@ and documentation in the same change.
 ## Development
 
 ```sh
-make all       # lint + test + build
+make all       # vet + lint + test + build
 make lint      # run golangci-lint
 make test      # run tests
 make build     # build binary to dist/
+make race      # run tests with the race detector
 make notice    # verify third-party notice inventory
 make clean     # remove dist/
 ```
 
-`make all` is what CI runs. The long one is separate and opt-in:
+CI also runs `make race` and `make notice`, tests on Windows, and checks the changelog fragments and the
+GoReleaser configuration. The long one is separate and opt-in:
 
 ```sh
 make soak            # 5 minutes of load with a node restarted every 30 seconds
-make soak SOAK=4h    # the full run the numbers in the docs come from
+make soak SOAK=4h    # the length of the runs in the docs
 ```
 
 Benchmarks are opt-in too. `make memtier` needs `memtier_benchmark` and `redis-cli` on `PATH`
@@ -93,7 +95,7 @@ make setup     # installs pre-commit hooks
 
 - Go files use **tabs** for indentation (see `.editorconfig`)
 - YAML files use **2 spaces**
-- Run `make all` before pushing — CI enforces the same checks
+- Run `make all`, `make race`, and `make notice` before pushing. CI runs all three
 
 ## PR Guidelines
 
@@ -108,7 +110,7 @@ identified for inclusion in the release notice bundle.
   `.changie.yaml` caps a body at 280 characters, which is about where a second sentence ends; a
   fragment that needs more is carrying documentation, which belongs on a page the notes can link to
   (see [Release Process](https://skyoo2003.github.io/kvs/docs/release/))
-- Ensure `make all` passes (lint + test + build)
+- Ensure `make all`, `make race`, and `make notice` pass
 - Update documentation if behavior changes
 
 ## Reporting Bugs

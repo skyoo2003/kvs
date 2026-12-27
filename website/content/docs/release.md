@@ -1,6 +1,6 @@
 ---
 title: "Release Process"
-weight: 9
+weight: 10
 group: "Project"
 description: "How a version gets cut and what comes out of it."
 ---
@@ -29,8 +29,8 @@ built. `.changie.yaml` caps a body at 280 characters, which is about where a sec
 hitting the cap means the fragment is carrying documentation, and documentation belongs on a page
 the notes can link to.
 
-`changie batch` empties `changes/unreleased/`, so **read what it produced before merging.** Two
-things are worth looking for, both of which have happened here:
+`changie batch` empties `changes/unreleased/`, so **read what it produced before merging.** Three
+things are worth looking for, all of which have happened here:
 
 - A fragment with no `Issue` renders as `[#<no value>]` — a dead link in the notes. `changie batch
   v1.2.3 --dry-run` shows this without consuming anything.
@@ -56,7 +56,6 @@ git tag v1.2.3 && git push origin v1.2.3
 | `go test ./pkg/kvs -run TestPublicAPISurface` passes | An unintended change to the exported Go surface is a broken promise — see [Compatibility](../compatibility/) |
 | `goreleaser check build/package/goreleaser.yaml` passes | Catches deprecated configuration before a floating GoReleaser version turns it into a failed release |
 | `toolchain` in `go.mod` names the latest patch of Go | The binaries are built with exactly that version, so its standard library fixes are the ones users get |
-| The tap still holds its formula | Deleting it before the cask exists leaves `brew install skyoo2003/tap/kvs` with nothing to resolve. The swap belongs after the release job, not before the tag — see below |
 
 A local rehearsal that does everything except publish:
 
@@ -68,26 +67,6 @@ goreleaser release --snapshot --clean --config build/package/goreleaser.yaml
 The `goreleaser` job in `.github/workflows/cd.yml` runs the same command on every pull request
 touching the build, so the release path is exercised before merge rather than for the first time on
 a tag.
-
-### Retiring the formula, once
-
-kvs published a Homebrew formula until v1. GoReleaser writes `Casks/kvs.rb` from the first v1 tag
-onward, and the tap has to be finished by hand — GoReleaser has no migration support, and neither
-its cask options nor `conflicts:` move an install that already exists.
-
-Do this **after** the release job has pushed the cask, in one commit, or the tap is briefly a tap
-with no kvs in it:
-
-```sh
-gh api repos/skyoo2003/homebrew-tap/contents/tap_migrations.json -X PUT \
-  -f message='Migrate kvs from formula to cask' \
-  -f content="$(printf '{\n  "kvs": "skyoo2003/tap"\n}\n' | base64)"
-# then delete Formula/kvs.rb and the copy at the tap root
-```
-
-The value is the tap, not a path to anything: Homebrew re-resolves the name there and finds the
-cask. It only consults the file when the name resolves to nothing, which is why the formula has to
-go in the same change — while it is there, it wins and the migration never fires.
 
 ## What comes out
 
@@ -101,8 +80,8 @@ go in the same change — while it is there, it wins and the migration never fir
 
 Each archive carries the binary plus `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES`, `README.md`,
 `CHANGELOG.md`, and `CODE_OF_CONDUCT.md`. The license bundle contains the exact upstream license
-and notice files for the modules linked into that release. The binary reports the tag through
-`kvs version`.
+and notice files for the modules linked into that release. The binary reports the tag without
+its `v` through `kvs version`, so `v1.2.3` prints `1.2.3`.
 
 **Every container tag but the first moves.** `latest-alpine`, `v1-alpine`, and `v1.2-alpine` point
 at whatever was released most recently, which is why there are no pre-release tags: publishing
@@ -134,13 +113,22 @@ Pass `--resp-addr none` to not have it at all.
 
 **gRPC is unchanged.** `api/kvsv1/kvs.proto` has not been touched since v0.1.1.
 
-**HTTP changes in one place.** A `405 Method Not Allowed` now carries the same JSON error body as
-every other HTTP error instead of an empty response. Status codes, paths, and the bodies of `PUT`,
-`GET`, `DELETE`, and `/healthz` — including their 404s — are byte-identical to v0.1.1.
+**HTTP refuses requests it used to take.** An ordinary `PUT`, `GET`, or `DELETE` and `/healthz` answer as
+they did. These requests answer differently:
 
-**There is no data to migrate.** v0.1.1 had no `--data-dir`: the keyspace lived in memory and went
-away with the process. Persistence arrived after it, so no released version of kvs ever wrote a
-data directory. Starting v1 with `--data-dir` on an empty directory is the whole upgrade.
+| Request | v0.1.1 | Now |
+|---|---|---|
+| `PUT` without a `value`, such as `{}` | `204`, and stores an empty string | `400` |
+| `PUT` with a value that is not valid UTF-8 | `204`, and replaces the bytes | `400` |
+| Any request for a key that is not valid UTF-8 | Looks the key up | `400` |
+| `PUT` with a body over 64 MiB | `204` | `413` |
+| A method the path does not take | `405` with an empty body | `405` with a JSON error |
+
+`/readyz` is new, and so is `http_grpc_password`, which is off until you set it. See the
+[HTTP API](../http-api/).
+
+**There is no data to migrate.** v0.1.x had no `--data-dir`: the keyspace lived in memory and went
+away with the process. Starting v1 with `--data-dir` on an empty directory is the whole upgrade.
 
 Point v1 at a directory written in a format it does not know and it refuses to start, saying so
 rather than replaying bytes it does not understand:
@@ -152,9 +140,28 @@ and load the data again.
 ```
 
 **Homebrew installs a cask now, not a formula.** `brew install skyoo2003/tap/kvs` is the same
-command; GoReleaser deprecated the formula path for pre-built binaries. Moving an install that
-already exists is the tap's job, not this repository's — see the tap row in the pre-tag checks
-above.
+command; GoReleaser deprecated the formula path for pre-built binaries. The tap's
+`tap_migrations.json` points an install of the old formula at the cask.
+
+## Upgrading from an earlier v1 release
+
+**Copy the data directory first.** Stop kvs, copy the directory, then start the new version on it. The new
+version upgrades the directory in place, and the older release refuses it afterwards, so the copy is
+the only way back. In a cluster, read
+[the notes on the format version](../clustering/#configuration-notes) before you replace the nodes one
+after another.
+
+| Release | Format it writes | Formats it reads |
+|---|---|---|
+| v1.0.0 | 1 | 1 |
+| v1.1.0 | 2 | 1 and 2 |
+| v1.2.0 | 3 | 1 to 3 |
+| v1.3.0 and v1.3.1 | 4 | 1 to 4 |
+
+**From v1.0.0, the Go import path changes** to `github.com/skyoo2003/kvs/pkg/kvs`, as above.
+
+**From v1.0.0 or v1.1.0, HTTP refuses more requests.** The `400` and `413` rows in the table above arrived in
+v1.2.0.
 
 ## Documentation site
 
